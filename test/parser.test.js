@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { analizzaRighe, indovinaCategoria, prezzoFinale, unisciRighe } from '../parser.js';
+import { quadra, scegliLettura } from '../unisci.js';
+
+const OGGI = '2026-12-25';
+
+test('scontrino completo', () => {
+  const s = analizzaRighe([
+    'ESSELUNGA S.P.A.', 'VIA GIAMBOLOGNA 1 20096', 'P.IVA 04916380159', 'DOCUMENTO COMMERCIALE',
+    'di vendita o prestazione', 'DESCRIZIONE IVA Prezzo(€)', 'LATTE INTERO 1L 4% 1,59', 'PANE CASERECCIO 4% 2,30',
+    '2 x 1,20', 'ACQUA NATURALE 22% 2,40', 'SCONTO FIDATY -0,50', 'SUBTOTALE 5,79', 'TOTALE COMPLESSIVO 5,79',
+    'di cui IVA 0,60', 'Pagamento contante 10,00', 'Resto 4,21', '23-12-2026 18:32',
+  ], OGGI);
+  assert.equal(s.negozio, 'Esselunga');
+  assert.equal(s.data, '2026-12-23');
+  assert.equal(s.totale, 579);
+  assert.deepEqual(s.articoli, [
+    { descrizione: 'LATTE INTERO 1L', prezzo: 159, categoria: 'Latticini e uova' },
+    { descrizione: 'PANE CASERECCIO', prezzo: 230, categoria: 'Pane, pasta e cereali' },
+    { descrizione: 'ACQUA NATURALE', prezzo: 240, categoria: 'Bevande' },
+    { descrizione: 'SCONTO FIDATY', prezzo: -50, categoria: 'Altro' },
+  ]);
+});
+
+test('quantità sotto la descrizione, con e senza importo', () => {
+  const s = analizzaRighe(['BANANE', '1,250 kg x 1,60 2,00', 'YOGURT 1,80', '3 x 0,60', 'TOTALE 3,80'], OGGI);
+  assert.deepEqual(s.articoli.map((a) => [a.descrizione, a.prezzo]), [['BANANE', 200], ['YOGURT', 180]]);
+});
+
+test('prezzi: forme diverse ed errori tipici dell’OCR', () => {
+  const casi = { 'A 1,59': 159, 'A 1 ,59': 159, 'A l,59': 159, 'A O,99': 99, 'A -1, ee': -100, 'A 1.234,56': 123456, 'A 0,50-': -50, 'A -0,50': -50, 'A 3.20 B': 320, 'A € 7,00': 700 };
+  for (const [riga, cent] of Object.entries(casi)) assert.equal(prezzoFinale(riga)?.cent, cent, riga);
+  for (const riga of ['LATTE 1L', 'TEL 02 123456', 'OLIO', '25.12.2026']) assert.equal(prezzoFinale(riga), null, riga);
+});
+
+test('data futura o impossibile scartata', () => {
+  assert.equal(analizzaRighe(['31/02/2026', '26/12/2026', '01/12/26'], OGGI).data, '2026-12-01');
+});
+
+test('scontrino illeggibile: nessun dato inventato', () => {
+  assert.deepEqual(analizzaRighe(['##', '...'], OGGI), { negozio: '', data: null, totale: null, articoli: [] });
+});
+
+test('descrizione e prezzo separati vengono riuniti anche se la foto pende', () => {
+  const righe = unisciRighe([
+    { t: '1,59', x: 400, r: 450, y: 112, h: 20 }, { t: 'LATTE', x: 10, r: 90, y: 102, h: 20 },
+    { t: 'PANE', x: 10, r: 80, y: 132, h: 20 }, { t: '2,30', x: 400, r: 450, y: 141, h: 20 },
+  ]);
+  assert.deepEqual(righe, ['LATTE 1,59', 'PANE 2,30']);
+});
+
+test('categorie', () => {
+  assert.equal(indovinaCategoria('MELE GOLDEN'), 'Frutta e verdura');
+  assert.equal(indovinaCategoria('XYZ'), 'Altro');
+});
+
+test('tra più letture vince quella che quadra; la data mancante arriva dalle altre', () => {
+  const lettura = (...righe) => [righe.map((t, i) => ({ t, x: 0, r: 100, y: i * 30, h: 20 }))];
+  const s = scegliLettura([
+    lettura('COOP', 'LATTE 1,59', 'TOTALE 3,89', '01/12/2026'),
+    lettura('COOP', 'LATTE 1,59', 'PANE 2,30', 'TOTALE 3,89'),
+    [[]],
+  ], OGGI);
+  assert.equal(s.articoli.length, 2);
+  assert.equal(s.data, '2026-12-01');
+});
+
+test('parole attaccate, come a volte le legge PaddleOCR', () => {
+  const s = analizzaRighe([
+    'COOP', 'DOCUMENTOCOMMERCIALE', 'LATTEINTERO 4%1,59', 'PANECASERECCIO 2,30',
+    'TOTALECOMPLESSIVO 3,89', 'DICUIIVA 0,20', '20-12-202618:32',
+  ], OGGI);
+  assert.deepEqual(s.articoli.map((a) => [a.descrizione, a.prezzo, a.categoria]), [
+    ['LATTEINTERO', 159, 'Latticini e uova'], ['PANECASERECCIO', 230, 'Altro'], // parola chiave corta e attaccata: meglio non indovinare
+  ]);
+  assert.equal(s.data, '2026-12-20');
+  assert.ok(quadra(s));
+  assert.ok(!quadra({ ...s, totale: 400 }));
+  assert.equal(analizzaRighe(['20/12/2618:32'], OGGI).data, '2026-12-20');
+});
+
+test('foto molto inclinata: conta il bordo destro della descrizione', () => {
+  const righe = unisciRighe([
+    { t: 'LATTE INTERO', x: 10, r: 300, y: 100, fineY: 130, h: 20 }, { t: '1,59', x: 400, r: 450, y: 140, fineY: 145, h: 20 },
+    { t: 'PANE FRESCO', x: 10, r: 300, y: 135, fineY: 165, h: 20 }, { t: '2,30', x: 400, r: 450, y: 175, fineY: 180, h: 20 },
+  ]);
+  assert.deepEqual(righe, ['LATTE INTERO 1,59', 'PANE FRESCO 2,30']);
+});

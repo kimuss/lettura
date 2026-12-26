@@ -1,0 +1,155 @@
+// Trasforma le righe dell'OCR in uno scontrino: negozio, data, totale, articoli.
+// Tutti gli importi sono in centesimi interi.
+
+const PAROLE_CATEGORIA = {
+  'Surgelati': 'surgel gelat findus bastoncini ghiaccio',
+  'Animali': 'crocchett lettier croccantin whiskas friskies felix purina',
+  'Casa e pulizia': 'deters detergente ammorb candegg spugn sacch carta scottex igienica piatti lavastov sgrassat alluminio pellicola lampadin pile tovagliol shopper sacchetto bust',
+  'Igiene e salute': 'shampoo sapone dentifr bagnosch bagnodoc deodor assorb pannolin rasoi crema spazzolin cerott farmac cotton',
+  'Bevande': 'acqua birra vino cola succo aranciata prosecco spritz gin bibita the te pepsi fanta',
+  'Dolci e snack': 'biscott ciocc cioc merendin patatine nutella caramell torta snack cracker crackers brioche panettone pandoro kinder',
+  'Latticini e uova': 'latte yogurt yog burro mozz mozzarella formagg parmig grana ricotta uova panna stracchin gorgonz mascarp philadelphia pecorin',
+  'Carne e pesce': 'pollo manzo suino vitello tacchin prosc prosciutto salame salsicc bresaola mortad wurstel macinat hamburger tonno salmone pesce merluzz gamber speck pancetta carne bistecc',
+  'Frutta e verdura': 'mele mela banan aranc limon pere pera uva fragol kiwi insalat pomod zucchin melanz carot patat cipoll aglio finocch spinac broccol peper lattuga clementin mandarin verdur frutta funghi avocado rucola',
+  'Pane, pasta e cereali': 'pane panin pasta spaghett penne fusilli riso farina cereal grissin focacc pizza gnocch tortell fette piadin barilla',
+  'Dispensa': 'olio aceto sale zucchero caffe passata pelati sugo pesto legum fagiol ceci lenticch maionese ketchup miele marmell dado spezie lievito',
+};
+
+export const CATEGORIE = [
+  'Frutta e verdura', 'Carne e pesce', 'Latticini e uova', 'Pane, pasta e cereali', 'Dispensa',
+  'Dolci e snack', 'Surgelati', 'Bevande', 'Casa e pulizia', 'Igiene e salute', 'Animali',
+  'Ristoranti e bar', 'Trasporti', 'Bollette', 'Affitto e mutuo', 'Abbonamenti', 'Assicurazioni e tasse',
+  'Abbigliamento', 'Altro',
+];
+
+const NEGOZI = [
+  'Esselunga', 'Conad', 'Coop', 'Lidl', 'Eurospin', 'Carrefour', 'Aldi', 'Penny', 'Despar', 'Interspar',
+  'Eurospar', 'Bennet', 'Famila', 'Crai', 'Todis', 'Tigros', 'Iperal', 'Pam', 'Panorama', 'Sigma', 'Simply',
+  'Auchan', 'Unes', 'Tigotà', 'Acqua & Sapone', 'NaturaSì', 'Il Gigante', 'Dpiù', 'MD', 'Ikea', 'Decathlon',
+];
+
+const semplifica = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+export function indovinaCategoria(descrizione) {
+  const parole = semplifica(descrizione).split(/[^a-z0-9]+/).filter(Boolean);
+  for (const [categoria, chiavi] of Object.entries(PAROLE_CATEGORIA)) {
+    // Le chiavi corte devono coincidere con la parola intera, le altre bastano come inizio.
+    const trovata = chiavi.split(' ').some((k) => parole.some((p) => (k.length <= 4 ? p === k : p.startsWith(k))));
+    if (trovata) return categoria;
+  }
+  return 'Altro';
+}
+
+// L'OCR spesso separa descrizione (a sinistra) e prezzo (a destra): li riunisce sulla stessa riga.
+export function unisciRighe(pezzi) {
+  const righe = [];
+  for (const p of [...pezzi].sort((a, b) => a.x - b.x)) {
+    let migliore = null;
+    let distanza = Infinity;
+    for (const r of righe) {
+      const d = Math.abs(r.fineY - p.y);
+      if (p.x >= r.r - p.h * 0.5 && d < Math.max(r.h, p.h) * 0.7 && d < distanza) {
+        migliore = r;
+        distanza = d;
+      }
+    }
+    if (migliore) {
+      migliore.t += ' ' + p.t;
+      migliore.r = p.r;
+      migliore.fineY = p.fineY ?? p.y;
+    } else {
+      righe.push({ t: p.t, r: p.r, y: p.y, fineY: p.fineY ?? p.y, h: p.h });
+    }
+  }
+  return righe.sort((a, b) => a.y - b.y).map((r) => r.t.replace(/\s+/g, ' ').trim());
+}
+
+// Prezzo a fine riga. Accetta "1,59", "1 ,59", "1.234,56", "-0,50", "0,50-", "l,59" e una sigla IVA finale.
+const PREZZO_FINALE =
+  /(?:^|[\s€]|(?<=%))([-–—]?)\s*€?\s*((?:\d{1,3}\.(?=\d{3}[.,]))?[\dOoIl]{1,4})\s?[.,]\s?([\dOoIle]{2})\s*(?:€|EUR)?\s*([-–—]?)\s*(?:[A-Z*]{1,2})?$/;
+
+export function prezzoFinale(riga) {
+  const m = PREZZO_FINALE.exec(riga);
+  if (!m || !/\d/.test(m[2] + m[3])) return null;
+  // Lo zero barrato di certe stampanti viene letto come "e".
+  const cifre = (s) => s.replace(/\./g, '').replace(/[Ooe]/g, '0').replace(/[Il]/g, '1');
+  const cent = Number(cifre(m[2])) * 100 + Number(cifre(m[3]));
+  return { cent: m[1] || m[4] ? -cent : cent, prima: riga.slice(0, m.index).trim() };
+}
+
+function trovaData(righe, oggi) {
+  for (const riga of righe) {
+    for (const m of riga.matchAll(/(?<!\d)(\d{1,2})\s?[-/.]\s?(\d{1,2})\s?[-/.]\s?(20\d{2}|\d{2})(?!\d(?!\d?:\d))/g)) {
+      const [g, me] = [Number(m[1]), Number(m[2])];
+      const a = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+      const d = new Date(Date.UTC(a, me - 1, g));
+      if (d.getUTCMonth() !== me - 1 || d.getUTCDate() !== g) continue;
+      const iso = d.toISOString().slice(0, 10);
+      if (iso <= oggi && a >= 2010) return iso;
+    }
+  }
+  return null;
+}
+
+function trovaNegozio(righe) {
+  const testata = righe.slice(0, 12).map(semplifica).join('\n');
+  for (const nome of NEGOZI) {
+    const chiave = semplifica(nome).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?<![a-z0-9])${chiave}(?![a-z0-9])`).test(testata)) return nome;
+  }
+  const scarta = /^(via|viale|piazza|corso|p\.?\s?iva|tel|c\.?f|documento|di vendita|cap\b)|\d{5}/i;
+  return righe.slice(0, 8).find((r) => (r.match(/\p{L}/gu) || []).length >= 3 && !scarta.test(r)) ?? '';
+}
+
+const SUBTOTALE = /sub\s?-?\s?tot/i;
+// PaddleOCR a volte attacca le parole: "TOTALECOMPLESSIVO".
+const TOTALE = /\bt[o0]ta[l1I]e(?:\b|comp|eur)/i;
+const NON_TOTALE = /iva|sconti|risparmi|punti|articoli|pezzi/i;
+const FINE_ARTICOLI = /pagament|contant[ei]|\bresto\b|bancomat|carta\s?di\s?credito|importo\s?pagato|di\s?cui\s?iva/i;
+const NON_ARTICOLO = /^(descrizione|prezzo|euro|iva)\b|p\.?\s?iva|documento\s?commerciale/i;
+const QUANTITA = /^(?:n\.?\s?)?\d+(?:[.,]\d+)?\s*(?:kg|pz|g)?\s*[xX*×]\s*€?\s*\d+\s?[.,]\s?\d{2}(?:\s*€?(?:\/kg)?)?/i;
+
+const pulisciDescrizione = (s) =>
+  s.replace(/\s+(?:\d{1,2}(?:[.,]\d{1,2})?\s?%|VI\*?|€)\s*$/i, '').replace(/^[^\p{L}\d]+|[\s.:;*_-]+$/gu, '').trim();
+
+export function analizzaRighe(righe, oggi) {
+  let totale = null;
+  let sospesa = ''; // descrizione rimasta senza prezzo, in attesa della riga "2 x 1,20  2,40"
+  const articoli = [];
+
+  for (const riga of righe) {
+    const prezzo = prezzoFinale(riga);
+    if (SUBTOTALE.test(riga)) continue;
+    if (TOTALE.test(riga) && !NON_TOTALE.test(riga)) {
+      if (prezzo) {
+        totale = prezzo.cent;
+        break;
+      }
+      continue;
+    }
+    if (FINE_ARTICOLI.test(riga)) {
+      // Totale non leggibile: gli articoli sono comunque finiti.
+      if (articoli.length) break;
+      continue;
+    }
+    if (NON_ARTICOLO.test(riga)) continue;
+    if (!prezzo) {
+      sospesa = QUANTITA.test(riga) ? sospesa : riga;
+      continue;
+    }
+
+    let descrizione = pulisciDescrizione(prezzo.prima);
+    if (QUANTITA.test(riga)) {
+      // Senza un secondo importo è solo il dettaglio di un articolo che ha già il suo prezzo.
+      const resto = riga.replace(QUANTITA, '').trim();
+      if (!resto || !sospesa) continue;
+      descrizione = pulisciDescrizione(sospesa);
+    }
+    sospesa = '';
+    if ((descrizione.match(/\p{L}/gu) || []).length < 2) continue;
+    const cent = /^(sconto|buono|abbuono)/i.test(descrizione) ? -Math.abs(prezzo.cent) : prezzo.cent;
+    articoli.push({ descrizione, prezzo: cent, categoria: indovinaCategoria(descrizione) });
+  }
+
+  return { negozio: trovaNegozio(righe), data: trovaData(righe, oggi), totale, articoli };
+}
