@@ -115,19 +115,51 @@ test('un prezzo uguale a un’aliquota resta un prezzo', () => {
   assert.deepEqual(prezzi('VINO', '2 x 2,00 4,00'), [['VINO', 400]]);
 });
 
-test('scontrino Carrefour: asterisco accanto al prezzo, quantità sopra l’articolo, IVA in fondo', () => {
-  const s = analizzaRighe([
-    'CARREFOUR', 'DOCUMENTO COMMERCIALE', 'di vendita o prestazione', 'DESCRIZIONE PREZZO %Iva',
-    'FRISK CLEAN BREATH P 1,99 10,00', '4 X 0,12 22,00', 'SHOPPER BIO CARREFOU 0,48', 'DURACELL POWERB STIL 6,99 22,00',
-    'CONFETTURA LAMPONI R 4,29* 10,00', 'NPG CRF PRT 29 PUNT 20', '2 X 2,15 22,00', 'VELINE 3 VELI BOX CR 4,30',
-    'EXTRA MAND. ANACAR.S 3,56 10,00', 'Sconto SPESAMICA -1,07', 'BIGNE\' TARTARUGHE 0,85 04,00', '6 UOVA ABF TERRA NAT 2,79 10,00',
-    'LIMONI 2,23', 'CON FOGLIA SF 04,00', 'SAC COMPOSTABILE 0,02 22,00', 'DRINK RISO NOCCIOLA 2,10*',
-  ], OGGI);
-  assert.deepEqual(s.articoli.map((a) => [a.descrizione, a.prezzo]), [
-    ['FRISK CLEAN BREATH P', 199], ['SHOPPER BIO CARREFOU', 48], ['DURACELL POWERB STIL', 699], ['CONFETTURA LAMPONI R', 429],
-    ['VELINE 3 VELI BOX CR', 430], ['EXTRA MAND. ANACAR.S', 356], ['Sconto SPESAMICA', -107], ['BIGNE\' TARTARUGHE', 85],
-    ['6 UOVA ABF TERRA NAT', 279], ['LIMONI CON FOGLIA SF', 223], ['SAC COMPOSTABILE', 2], ['DRINK RISO NOCCIOLA', 210],
+// Forma vera di uno scontrino Carrefour, con articoli e prezzi inventati.
+const CARREFOUR = [
+  'CARREFOUR', 'DOCUMENTO COMMERCIALE', 'di vendita o prestazione', 'DESCRIZIONE PREZZO %Iva', '01/12/2026',
+  'MENTINE 1,10 10,00', '4 X 0,10 22,00', 'SACCHETTO BIO 0,40', 'MARMELLATA MORE 3,20* 10,00', 'NPG PRT 29 PUNT 20',
+  '2 X 1,30 22,00', 'TOVAGLIOLI 2,60', 'MANDORLE 3,00 10,00', 'Sconto SOCI -0,90', '6 UOVA FRESCHE 2,40 10,00',
+  'LIMONI 2,20', 'CON FOGLIA 04,00', 'MELE 1,70 04,00', '2 X 1,05 22,00', 'BEVANDA RISO 2,10*',
+  '2 X 5,00 N4', 'BIGLIETTO LOTTERIA 10,00', '=====', 'Totale Sconti Ottenuti -0,90', '=====',
+  'TOTALE COMPLESSIVO 27,80', 'DI CUI IVA 2,40', 'MASTERCARD 27,80',
+];
+const nomiPrezzi = (s) => s.articoli.map((a) => [a.descrizione, a.prezzo]);
+
+test('scontrino Carrefour: asterisco, quantità sopra l’articolo, IVA in fondo, riepilogo sconti', () => {
+  const s = analizzaRighe(CARREFOUR, OGGI);
+  assert.deepEqual(nomiPrezzi(s), [
+    ['MENTINE', 110], ['SACCHETTO BIO', 40], ['MARMELLATA MORE', 320], ['TOVAGLIOLI', 260], ['MANDORLE', 300], ['Sconto SOCI', -90],
+    ['6 UOVA FRESCHE', 240], ['LIMONI CON FOGLIA', 220], ['MELE', 170], ['BEVANDA RISO', 210], ['BIGLIETTO LOTTERIA', 1000],
   ]);
+  assert.equal(s.sconti, 90);
+  assert.ok(quadra(s));
+});
+
+const leggi = (...letture) => scegliLettura(letture.map((righe) => [righe.map((t, i) => ({ t, x: 0, r: 100, y: i * 30, h: 20 }))]), OGGI);
+const cambia = (da, a) => CARREFOUR.flatMap((r) => (r === da ? (a === null ? [] : [a]) : [r]));
+const attesi = nomiPrezzi(analizzaRighe(CARREFOUR, OGGI));
+
+test('prezzo sbagliato o mancante: corretto da solo se la soluzione è una', () => {
+  const casi = {
+    'conto della quantità': [cambia('TOVAGLIOLI 2,60', 'TOVAGLIOLI 2,80')],
+    'prezzo non letto sotto la quantità': [cambia('TOVAGLIOLI 2,60', 'TOVAGLIOLI')],
+    'prezzo non letto, resta l’IVA': [cambia('MELE 1,70 04,00', 'MELE 04,00')],
+    'altra lettura': [cambia('MANDORLE 3,00 10,00', 'MANDORLE 8,00 10,00'), cambia('MELE 1,70 04,00', 'MELE 7,10 04,00')],
+    'riga recuperata da un’altra lettura': [cambia('MANDORLE 3,00 10,00', null), cambia('TOTALE COMPLESSIVO 27,80', 'x')],
+  };
+  for (const [nome, letture] of Object.entries(casi)) assert.deepEqual(nomiPrezzi(leggi(...letture)), attesi, nome);
+  // Un prezzo ricavato per differenza non basta a saltare la lettura più accurata.
+  assert.ok(!quadra(leggi(casi['prezzo non letto, resta l’IVA'][0])));
+});
+
+test('nel dubbio non corregge: segna la riga', () => {
+  const s = leggi(cambia('MELE 1,70 04,00', 'MELE 04,00').map((r) => (r === 'MENTINE 1,10 10,00' ? 'MENTINE 10,00' : r)));
+  assert.deepEqual(s.articoli.filter((a) => a.nota).map((a) => a.descrizione), ['MENTINE', 'MELE']);
+  assert.ok(!quadra(s));
+  const sconto = leggi(cambia('Sconto SOCI -0,90', 'Sconto SOCI -0,30'));
+  assert.match(sconto.articoli.find((a) => a.nota).nota, /sconti letti fanno 0,30.*dice 0,90/);
+  assert.ok(leggi(CARREFOUR).articoli.every((a) => !a.nota));
 });
 
 test('asterisco letto in modi diversi', () => {
