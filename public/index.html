@@ -14,12 +14,13 @@
     <div class="contenuto testata">
       <h1>Spese</h1>
       <nav id="azioni" aria-label="Aggiungi" hidden>
-        <label class="bottone primario"><span data-icona="fotocamera"></span>Leggi scontrino
+        <label class="bottone primario"><span data-icona="fotocamera"></span><span><span class="facoltativo">Leggi </span>scontrino</span>
           <input id="file-foto" type="file" accept="image/*" multiple>
         </label>
         <label id="bolletta" class="bottone" hidden><span data-icona="documento"></span><span>Bolletta<span class="facoltativo"> PDF</span></span>
           <input id="file-pdf" type="file" accept="application/pdf,.pdf">
         </label>
+        <button id="voce" type="button" hidden></button>
         <button id="manuale" type="button"><span data-icona="piu"></span>A mano</button>
       </nav>
     </div>

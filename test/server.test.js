@@ -193,6 +193,22 @@ test('spese fisse: registrate una volta, quella eliminata non torna', async () =
   }
 });
 
+test('pagamento: salvato, cercato, esportato', async () => {
+  const { id } = (await chiama('POST', '/api/scontrini', spesa({ data: '2026-09-10', pagamento: 'Carta' }))).json;
+  const altra = (await chiama('POST', '/api/scontrini', spesa({ data: '2026-09-11' }))).json.id;
+  const { scontrini } = (await chiama('GET', '/api/riepilogo?mese=2026-09')).json;
+  assert.deepEqual(scontrini.map((s) => s.pagamento), ['', 'Carta']);
+  const trovati = async (q) => (await chiama('GET', `/api/cerca?q=prova${q}`)).json.map((t) => t.id);
+  assert.deepEqual(await trovati('&pagamento=Carta'), [id]);
+  assert.ok(!(await trovati('&pagamento=')).includes(id));
+  assert.ok((await trovati('')).includes(id));
+  assert.match((await chiama('GET', '/api/spese.csv')).testo, /;sì;"Carta"/);
+  await chiama('PUT', `/api/scontrini/${id}`, spesa({ data: '2026-09-10', pagamento: 'Contanti' }));
+  assert.equal((await chiama('GET', `/api/scontrini/${id}`)).json.pagamento, 'Contanti');
+  assert.equal((await chiama('POST', '/api/scontrini', spesa({ pagamento: 'Conchiglie' }))).stato, 400);
+  for (const i of [id, altra]) await chiama('DELETE', `/api/scontrini/${i}`);
+});
+
 test('dati non validi rifiutati', async () => {
   for (const errata of [{ negozio: '' }, { data: '2026-02-31' }, { totale: 1.5 }, { articoli: null }, { foto: ['../spese.db'] }]) {
     assert.equal((await chiama('POST', '/api/scontrini', spesa(errata))).stato, 400, JSON.stringify(errata));
@@ -208,11 +224,43 @@ test('voce: frase letta da una voce sintetica', { skip: !fs.existsSync(path.join
   // Basta che la trascrizione funzioni: una parola capita male non deve bloccare l'installazione.
   assert.match(testo, /latte|pane|mele/i);
   assert.ok(articoli.length > 0, testo);
+  const rapida = await chiama('POST', '/api/detta-spesa', audio);
+  assert.equal(rapida.stato, 200);
+  assert.ok(rapida.json.articoli.length > 0, rapida.testo);
 });
 
 test('altri siti non possono usare l’app', async () => {
   assert.equal((await chiama('POST', '/api/scontrini', spesa(), { origin: 'http://sito.example' })).stato, 403);
   assert.equal((await chiama('GET', '/api/info', undefined, { host: 'sito.example' })).stato, 403);
+});
+
+test('contratti e domande', async () => {
+  assert.equal((await chiama('POST', '/api/contratti', { nome: 'Sorgenia luce', scadenza: '2027-02-31' })).stato, 400);
+  const { id } = (await chiama('POST', '/api/contratti', { nome: 'Sorgenia', scadenza: '2099-03-15' })).json;
+  await chiama('PUT', `/api/contratti/${id}`, { nome: 'Sorgenia luce', scadenza: '2099-04-15', note: 'disdetta prima' });
+  assert.deepEqual((await chiama('GET', '/api/riepilogo?mese=2026-11')).json.contratti,
+    [{ id, nome: 'Sorgenia luce', scadenza: '2099-04-15', note: 'disdetta prima' }]);
+  const r = (await chiama('POST', '/api/domanda', { domanda: 'quando scade il contratto di Sorgenia?' })).json;
+  assert.ok(r.capita);
+  assert.match(r.risposta, /15 aprile 2099/);
+  assert.equal((await chiama('POST', '/api/domanda', { domanda: ' ' })).stato, 400);
+
+  const { id: spesaId } = (await chiama('POST', '/api/scontrini', spesa({ data: '2020-02-10' }))).json;
+  assert.match((await chiama('POST', '/api/domanda', { domanda: 'quanto ho speso di prova alla coop a febbraio 2020' })).json.risposta, / 7 euro per prova da Coop/);
+  await chiama('DELETE', `/api/scontrini/${spesaId}`);
+  assert.equal((await chiama('DELETE', `/api/contratti/${id}`)).stato, 200);
+  assert.equal((await chiama('DELETE', `/api/contratti/${id}`)).stato, 404);
+});
+
+test('la chiave di Home Assistant permette solo le domande', async () => {
+  const chiave = fs.readFileSync(path.join(dati, 'chiave-assistente.txt'), 'utf8');
+  const ha = { daAltroDispositivo: true, origin: '', authorization: `Bearer ${chiave}` };
+  assert.equal((await chiama('POST', '/api/domanda', { domanda: 'quanto ho speso?' }, ha)).stato, 200);
+  assert.equal((await chiama('POST', '/api/domanda', { domanda: 'quanto ho speso?' }, { ...ha, authorization: 'Bearer sbagliata' })).stato, 403);
+  assert.equal((await chiama('POST', '/api/domanda', { domanda: 'x' }, { daAltroDispositivo: true })).stato, 401);
+  assert.equal((await chiama('POST', '/api/domanda', { domanda: 'x' }, { ...ha, host: 'sito.example' })).stato, 403);
+  assert.equal((await chiama('GET', '/api/riepilogo?mese=2026-11', undefined, ha)).stato, 401);
+  assert.equal((await chiama('POST', '/api/scontrini', spesa(), ha)).stato, 403);
 });
 
 test('da altri dispositivi serve il codice', async () => {

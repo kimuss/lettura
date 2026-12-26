@@ -7,7 +7,8 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { bollettaDaTesto } from './bolletta.js';
-import { articoliDaTesto } from './dettatura.js';
+import { articoliDaTesto, spesaDaTesto, PAGAMENTI } from './dettatura.js';
+import { ESEMPI, rispondi as rispondiDomanda } from './domande.js';
 import { avanza } from './fisse.js';
 import { leggiTesto } from './ocr.js';
 import { CATEGORIE } from './parser.js';
@@ -64,6 +65,12 @@ db.exec(`
     prossima TEXT NOT NULL, -- prima data non ancora registrata
     fine TEXT
   );
+  CREATE TABLE IF NOT EXISTS contratti (
+    id INTEGER PRIMARY KEY,
+    nome TEXT NOT NULL,
+    scadenza TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
+  );
 `);
 // Colonne arrivate dopo la prima versione: si aggiungono ai database già in uso.
 const colonne = db.prepare('PRAGMA table_info(scontrini)').all().map((c) => c.name);
@@ -73,6 +80,7 @@ for (const [nome, tipo] of [
   ['periodo', "TEXT NOT NULL DEFAULT ''"],
   ['consumo', "TEXT NOT NULL DEFAULT ''"],
   ['pdf', 'TEXT'],
+  ['pagamento', "TEXT NOT NULL DEFAULT ''"], // vuoto = non indicato
   ['fissa_id', 'INTEGER REFERENCES fisse(id) ON DELETE SET NULL'],
 ]) {
   if (!colonne.includes(nome)) db.exec(`ALTER TABLE scontrini ADD COLUMN ${nome} ${tipo}`);
@@ -132,6 +140,17 @@ const impronta = (s) => crypto.createHmac('sha256', CODICE).update(s).digest('he
 const SESSIONE = impronta('sessione');
 const uguali = (a, b) => crypto.timingSafeEqual(Buffer.from(impronta(a)), Buffer.from(impronta(b)));
 
+// Home Assistant usa una chiave sua: può solo fare domande, non vede né cambia altro.
+const FILE_CHIAVE = path.join(DATI, 'chiave-assistente.txt');
+if (!fs.existsSync(FILE_CHIAVE)) fs.writeFileSync(FILE_CHIAVE, crypto.randomBytes(24).toString('hex'), { mode: 0o600 });
+const CHIAVE = fs.readFileSync(FILE_CHIAVE, 'utf8').trim();
+if (CHIAVE.length < 32) throw new Error(`La chiave in ${FILE_CHIAVE} deve avere almeno 32 caratteri.`);
+
+function conChiave(req) {
+  const chiave = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+  return Boolean(chiave) && uguali(chiave, CHIAVE);
+}
+
 const MAX_TENTATIVI = 10;
 const BLOCCO_MS = 15 * 60_000;
 const tentativi = new Map(); // ip -> { n, fino }
@@ -147,11 +166,12 @@ function autenticato(req) {
 }
 
 // Blocca i siti esterni che provano a usare l'app attraverso il browser (CSRF e DNS rebinding).
-function controllaProvenienza(req) {
+function controllaProvenienza(req, assistente) {
   const host = req.headers.host ?? '';
   const nome = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
   if (nome !== 'localhost' && !net.isIP(nome)) throw new Errore(403, 'Indirizzo non ammesso.');
-  if (req.method !== 'GET' && req.headers.origin !== `${req.socket.encrypted ? 'https' : 'http'}://${host}`) {
+  // Un sito esterno non conosce la chiave: chi la presenta non è un browser ingannato.
+  if (!assistente && req.method !== 'GET' && req.headers.origin !== `${req.socket.encrypted ? 'https' : 'http'}://${host}`) {
     throw new Errore(403, 'Provenienza non ammessa.');
   }
 }
@@ -250,20 +270,32 @@ function ricordaCategorie(articoli) {
   for (const a of articoli) a.categoria = nota.get(a.descrizione)?.categoria ?? a.categoria;
 }
 
-async function detta(req) {
+async function ascolta(req) {
   if (!VOCE_DISPONIBILE) throw new Errore(404, 'La dettatura non è installata su questo computer.');
   const audio = await leggiCorpo(req, 10_000_000);
   if (!audio.length) throw new Errore(400, 'Registrazione vuota.');
-  let testo;
   try {
-    testo = await trascrivi(audio);
+    return await trascrivi(audio);
   } catch (e) {
     console.error('Trascrizione fallita:', e);
     throw new Errore(500, 'Trascrizione non riuscita. Riprova.');
   }
+}
+
+async function detta(req) {
+  const testo = await ascolta(req);
   const articoli = articoliDaTesto(testo);
   ricordaCategorie(articoli);
   return { testo, articoli };
+}
+
+// Una frase sola per tutta la spesa: "quaranta euro benzina da Q8 con carta".
+async function dettaSpesa(req) {
+  const testo = await ascolta(req);
+  const negozi = db.prepare('SELECT DISTINCT negozio FROM scontrini').all().map((r) => r.negozio);
+  const spesa = spesaDaTesto(testo, { oggi: oggi(), negozi });
+  ricordaCategorie(spesa.articoli);
+  return { testo, ...spesa };
 }
 
 // Legge una o più foto dello stesso scontrino.
@@ -310,6 +342,8 @@ function valida(c) {
   if (!dataValida(String(c.data))) throw new Errore(400, 'Data non valida.');
   if (!importoValido(c.totale)) throw new Errore(400, 'Totale non valido.');
   if (!Array.isArray(c.articoli)) throw new Errore(400, 'Articoli non validi.');
+  const pagamento = c.pagamento ?? '';
+  if (pagamento !== '' && !PAGAMENTI.includes(pagamento)) throw new Errore(400, 'Pagamento non valido.');
   const articoli = c.articoli.map((a) => {
     const descrizione = testo(a?.descrizione, 200);
     if (!descrizione || !importoValido(a.prezzo) || !CATEGORIE.includes(a.categoria)) {
@@ -327,6 +361,7 @@ function valida(c) {
     pagata: c.pagata === false ? 0 : 1,
     periodo: testo(c.periodo, 60),
     consumo: testo(c.consumo, 60),
+    pagamento,
   };
 }
 
@@ -348,9 +383,9 @@ async function crea(req) {
   }
   return transazione(() => {
     const { lastInsertRowid } = db
-      .prepare(`INSERT INTO scontrini (negozio, data, totale, note, foto, scadenza, pagata, periodo, consumo, pdf)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(s.negozio, s.data, s.totale, s.note, foto.join(',') || null, s.scadenza, s.pagata, s.periodo, s.consumo, pdf);
+      .prepare(`INSERT INTO scontrini (negozio, data, totale, note, foto, scadenza, pagata, periodo, consumo, pagamento, pdf)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(s.negozio, s.data, s.totale, s.note, foto.join(',') || null, s.scadenza, s.pagata, s.periodo, s.consumo, s.pagamento, pdf);
     inserisciArticoli(lastInsertRowid, s.articoli);
     for (const f of foto) fs.renameSync(path.join(ATTESA, f), path.join(FOTO, f));
     if (pdf) fs.renameSync(path.join(ATTESA, pdf), path.join(PDF, pdf));
@@ -374,8 +409,8 @@ async function modifica(req, id) {
   trova(id);
   transazione(() => {
     db.prepare(`UPDATE scontrini SET negozio = ?, data = ?, totale = ?, note = ?,
-                scadenza = ?, pagata = ?, periodo = ?, consumo = ? WHERE id = ?`)
-      .run(s.negozio, s.data, s.totale, s.note, s.scadenza, s.pagata, s.periodo, s.consumo, id);
+                scadenza = ?, pagata = ?, periodo = ?, consumo = ?, pagamento = ? WHERE id = ?`)
+      .run(s.negozio, s.data, s.totale, s.note, s.scadenza, s.pagata, s.periodo, s.consumo, s.pagamento, id);
     db.prepare('DELETE FROM articoli WHERE scontrino_id = ?').run(id);
     inserisciArticoli(id, s.articoli);
   });
@@ -461,13 +496,57 @@ function registraFisse() {
   });
 }
 
+// ---------- Contratti ----------
+
+function validaContratto(c) {
+  const nome = testo(c?.nome, 100);
+  if (!nome) throw new Errore(400, 'Manca il nome.');
+  if (!dataValida(String(c.scadenza))) throw new Errore(400, 'Scadenza non valida.');
+  return { nome, scadenza: c.scadenza, note: testo(c.note, 300) };
+}
+
+async function creaContratto(req) {
+  const c = validaContratto(await leggiJson(req));
+  const { lastInsertRowid } = db.prepare('INSERT INTO contratti (nome, scadenza, note) VALUES (?, ?, ?)').run(c.nome, c.scadenza, c.note);
+  return { id: Number(lastInsertRowid) };
+}
+
+async function modificaContratto(req, id) {
+  const c = validaContratto(await leggiJson(req));
+  const { changes } = db.prepare('UPDATE contratti SET nome = ?, scadenza = ?, note = ? WHERE id = ?').run(c.nome, c.scadenza, c.note, id);
+  if (!changes) throw new Errore(404, 'Contratto non trovato.');
+  return { id };
+}
+
+function eliminaContratto(id) {
+  if (!db.prepare('DELETE FROM contratti WHERE id = ?').run(id).changes) throw new Errore(404, 'Contratto non trovato.');
+  return { ok: true };
+}
+
+const contratti = () => db.prepare('SELECT id, nome, scadenza, note FROM contratti ORDER BY scadenza, nome').all();
+
+// ---------- Domande ----------
+
+async function domanda(req) {
+  const frase = testo((await leggiJson(req))?.domanda, 300);
+  if (!frase) throw new Errore(400, 'Scrivi una domanda.');
+  registraFisse();
+  const spese = db.prepare('SELECT id, negozio, data, totale, scadenza, pagata, consumo, pagamento FROM scontrini').all();
+  const perSpesa = new Map(spese.map((s) => [s.id, (s.articoli = [])]));
+  for (const { scontrino_id: id, ...a } of db.prepare('SELECT scontrino_id, descrizione, prezzo, categoria FROM articoli ORDER BY id').all()) {
+    perSpesa.get(id).push(a);
+  }
+  const fisse = db.prepare('SELECT nome, importo, categoria, ogni_mesi, prossima, fine FROM fisse').all();
+  return rispondiDomanda(frase, { spese, fisse, contratti: contratti() }, oggi());
+}
+
 // ---------- Riepiloghi ----------
 
 function riepilogo(mese) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mese)) throw new Errore(400, 'Mese non valido.');
   registraFisse();
   const scontrini = db
-    .prepare(`SELECT s.id, s.negozio, s.data, s.totale, s.pagata, s.fissa_id IS NOT NULL AS fissa,
+    .prepare(`SELECT s.id, s.negozio, s.data, s.totale, s.pagata, s.pagamento, s.fissa_id IS NOT NULL AS fissa,
                 (SELECT COUNT(*) FROM articoli a WHERE a.scontrino_id = s.id) AS articoli
               FROM scontrini s WHERE substr(s.data, 1, 7) = ? ORDER BY s.data DESC, s.id DESC`)
     .all(mese);
@@ -494,22 +573,24 @@ function riepilogo(mese) {
     .prepare(`SELECT id, nome, importo, categoria, ogni_mesi AS ogniMesi, prossima, fine,
                 fine IS NOT NULL AND prossima > fine AS finita FROM fisse ORDER BY finita, prossima, nome`)
     .all();
-  return { mese, totale, categorie, mesi, scontrini, daPagare, fisse };
+  return { mese, totale, categorie, mesi, scontrini, daPagare, fisse, contratti: contratti() };
 }
 
-function cerca(testo) {
+// pagamento: null = tutti, vuoto = non indicato.
+function cerca(testo, pagamento) {
   const modello = `%${testo.replace(/[\\%_]/g, '\\$&')}%`;
   return db
     .prepare(`SELECT s.id, s.negozio, s.data, a.descrizione, a.prezzo
               FROM scontrini s LEFT JOIN articoli a ON a.scontrino_id = s.id
-              WHERE a.descrizione LIKE ?1 ESCAPE '\\' OR s.negozio LIKE ?1 ESCAPE '\\'
+              WHERE (a.descrizione LIKE ?1 ESCAPE '\\' OR s.negozio LIKE ?1 ESCAPE '\\')
+                AND (?2 IS NULL OR s.pagamento = ?2)
               ORDER BY s.data DESC, s.id DESC, a.id LIMIT 200`)
-    .all(modello);
+    .all(modello, pagamento);
 }
 
 function esportaCsv() {
   const righe = db
-    .prepare(`SELECT s.id, s.data, s.negozio, s.totale, a.descrizione, a.categoria, a.prezzo, s.note, s.scadenza, s.pagata
+    .prepare(`SELECT s.id, s.data, s.negozio, s.totale, a.descrizione, a.categoria, a.prezzo, s.note, s.scadenza, s.pagata, s.pagamento
               FROM scontrini s LEFT JOIN articoli a ON a.scontrino_id = s.id ORDER BY s.data, s.id, a.id`)
     .all();
   const euro = (c) => (c === null ? '' : (c / 100).toFixed(2).replace('.', ','));
@@ -517,9 +598,9 @@ function esportaCsv() {
   const cella = (v) => `"${String(v ?? '').replace(/^(?=[=+\-@\t\r])/, "'").replace(/"/g, '""')}"`;
   const corpo = righe.map((r) =>
     [r.id, r.data, cella(r.negozio), euro(r.totale), cella(r.descrizione), cella(r.categoria), euro(r.prezzo), cella(r.note),
-      r.scadenza ?? '', r.pagata ? 'sì' : 'no'].join(';'),
+      r.scadenza ?? '', r.pagata ? 'sì' : 'no', cella(r.pagamento)].join(';'),
   );
-  return '\ufeff' + ['Scontrino;Data;Negozio;Totale scontrino;Articolo;Categoria;Prezzo;Note;Scadenza;Pagata', ...corpo].join('\r\n');
+  return '\ufeff' + ['Scontrino;Data;Negozio;Totale scontrino;Articolo;Categoria;Prezzo;Note;Scadenza;Pagata;Pagamento', ...corpo].join('\r\n');
 }
 
 // ---------- Server ----------
@@ -534,9 +615,11 @@ function inviaFile(res, file, tipo) {
 }
 
 async function gestisci(req, res) {
-  controllaProvenienza(req);
   const url = new URL(req.url, 'http://localhost');
   const rotta = `${req.method} ${url.pathname}`;
+  const assistente = rotta === 'POST /api/domanda' && conChiave(req);
+  controllaProvenienza(req, assistente);
+  if (assistente) return domanda(req);
 
   if (req.method === 'GET' && Object.hasOwn(STATICI, url.pathname)) {
     const nome = STATICI[url.pathname];
@@ -549,6 +632,8 @@ async function gestisci(req, res) {
     // Il codice si mostra solo sullo schermo del PC.
     return {
       categorie: CATEGORIE,
+      pagamenti: PAGAMENTI,
+      esempi: ESEMPI,
       pdf: PDF_DISPONIBILE,
       voce: VOCE_DISPONIBILE ? { portaSicura: CERTIFICATO ? PORTA_SICURA : null } : null,
       telefono: eLocale(req) ? { indirizzi: indirizziRete(), codice: CODICE } : null,
@@ -557,11 +642,14 @@ async function gestisci(req, res) {
   if (rotta === 'POST /api/foto') return caricaFoto(req);
   if (rotta === 'POST /api/leggi') return leggiFoto(req);
   if (rotta === 'POST /api/detta') return detta(req);
+  if (rotta === 'POST /api/detta-spesa') return dettaSpesa(req);
   if (rotta === 'POST /api/bolletta') return leggiBolletta(req);
   if (rotta === 'POST /api/fisse') return creaFissa(req);
+  if (rotta === 'POST /api/contratti') return creaContratto(req);
+  if (rotta === 'POST /api/domanda') return domanda(req);
   if (rotta === 'POST /api/scontrini') return crea(req);
   if (rotta === 'GET /api/riepilogo') return riepilogo(url.searchParams.get('mese') ?? '');
-  if (rotta === 'GET /api/cerca') return cerca(url.searchParams.get('q') ?? '');
+  if (rotta === 'GET /api/cerca') return cerca(url.searchParams.get('q') ?? '', url.searchParams.get('pagamento'));
   if (rotta === 'GET /api/spese.csv') {
     res.writeHead(200, {
       'Content-Type': 'text/csv; charset=utf-8',
@@ -578,6 +666,10 @@ async function gestisci(req, res) {
   const fissa = Number(/^\/api\/fisse\/(\d+)$/.exec(url.pathname)?.[1]);
   if (fissa && req.method === 'PUT') return modificaFissa(req, fissa);
   if (fissa && req.method === 'DELETE') return eliminaFissa(fissa);
+
+  const contratto = Number(/^\/api\/contratti\/(\d+)$/.exec(url.pathname)?.[1]);
+  if (contratto && req.method === 'PUT') return modificaContratto(req, contratto);
+  if (contratto && req.method === 'DELETE') return eliminaContratto(contratto);
 
   const pagata = Number(/^POST \/api\/scontrini\/(\d+)\/pagata$/.exec(rotta)?.[1]);
   if (pagata) return segnaPagata(pagata);

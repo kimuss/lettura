@@ -10,6 +10,7 @@ const oggi = () => new Date().toLocaleDateString('sv-SE');
 let info = null;
 let annullaDettatura = null; // presente solo mentre il microfono è acceso
 let meseCorrente = oggi().slice(0, 7);
+let filtroPagamento = null; // null = tutti, vuoto = non indicato
 
 // ---------- Utilità ----------
 
@@ -174,23 +175,31 @@ function rigaElenco(id, giorno, titolo, sotto, importo) {
 }
 
 function elencoMese(r) {
+  const scelti = r.scontrini.filter((s) => filtroPagamento === null || s.pagamento === filtroPagamento);
   if (!r.scontrini.length) {
     return el('div', { className: 'vuoto' },
       el('p', {}, 'Nessuna spesa in questo mese.'),
       el('p', { className: 'tenue' }, 'Leggi uno scontrino, carica una bolletta, oppure aggiungi una spesa a mano.'));
   }
-  return el('ul', { className: 'elenco' }, ...r.scontrini.map((s) =>
-    rigaElenco(s.id, giornoMese(s.data), s.negozio,
-      s.fissa ? 'Spesa fissa' : !s.pagata ? 'Da pagare' : `${s.articoli} ${s.articoli === 1 ? 'articolo' : 'articoli'}`, s.totale)));
+  const elenco = el('ul', { className: 'elenco' }, ...scelti.map((s) => {
+    const tipo = s.fissa ? 'Spesa fissa' : !s.pagata ? 'Da pagare' : `${s.articoli} ${s.articoli === 1 ? 'articolo' : 'articoli'}`;
+    return rigaElenco(s.id, giornoMese(s.data), s.negozio, s.pagamento ? `${tipo}, ${s.pagamento}` : tipo, s.totale);
+  }));
+  if (filtroPagamento === null) return elenco;
+  return el('div', {},
+    el('p', { className: 'somma-filtro', role: 'status' },
+      el('span', {}, `${filtroPagamento || 'Non indicato'}: ${scelti.length} ${scelti.length === 1 ? 'spesa' : 'spese'}`),
+      el('strong', { className: 'numero' }, euro(scelti.reduce((t, s) => t + s.totale, 0)))),
+    elenco);
 }
 
-function quandoScade(scadenza) {
+function quandoScade(scadenza, passata = 'Scaduta') {
   if (!scadenza) return 'Senza scadenza';
   const giorni = Math.round((Date.parse(scadenza) - Date.parse(oggi())) / 86_400_000);
   if (giorni === 0) return 'Scade oggi';
   if (giorni === 1) return 'Scade domani';
   const quanti = `${Math.abs(giorni)} ${giorni === -1 ? 'giorno' : 'giorni'}`;
-  return giorni > 0 ? `Scade il ${dataBreve(scadenza)}, tra ${quanti}` : `Scaduta da ${quanti}, il ${dataBreve(scadenza)}`;
+  return giorni > 0 ? `Scade il ${dataBreve(scadenza)}, tra ${quanti}` : `${passata} da ${quanti}, il ${dataBreve(scadenza)}`;
 }
 
 function schedaDaPagare(bollette) {
@@ -229,9 +238,52 @@ function schedaFisse(fisse) {
       : el('p', { className: 'tenue' }, 'Affitto, rate, abbonamenti: li inserisci una volta e si registrano da soli alla data giusta.'));
 }
 
+function schedaContratti(contratti) {
+  return el('section', { className: 'scheda' },
+    el('div', { className: 'titolo-elenco' }, el('h2', {}, 'Contratti'),
+      el('button', { type: 'button', className: 'leggero', onclick: () => { avvisa(''); mostraContratto(); } }, icona('piu'), 'Aggiungi')),
+    contratti.length
+      ? el('ul', { className: 'elenco' }, ...contratti.map((c) => el('li', { className: c.scadenza < oggi() ? 'scaduta' : '' },
+          el('button', { type: 'button', className: 'fisse', onclick: () => { avvisa(''); mostraContratto(c); } },
+            el('span', { className: 'voce' }, el('strong', {}, c.nome), el('small', {}, quandoScade(c.scadenza, 'Scaduto')))))))
+      : el('p', { className: 'tenue' }, 'Luce, gas, telefono, assicurazione: scrivi quando scadono e potrai chiederlo.'));
+}
+
+function schedaDomanda() {
+  const campo = el('input', { required: true, maxLength: 300, placeholder: info.esempi[0], ariaLabel: 'Domanda sulle spese', enterKeyHint: 'send' });
+  const risposta = el('p', { className: 'risposta', role: 'status', hidden: true });
+  const chiedi = prova(async () => {
+    const chiesta = campo.value;
+    const r = await api('/api/domanda', 'POST', { domanda: chiesta });
+    if (chiesta !== campo.value) return;
+    avvisa('');
+    risposta.hidden = false;
+    risposta.textContent = r.risposta;
+  });
+  return el('section', { className: 'scheda' },
+    el('h2', {}, 'Chiedi alle spese'),
+    el('form', { className: 'domanda', onsubmit: (ev) => { ev.preventDefault(); chiedi(); } },
+      campo, el('button', { className: 'primario' }, 'Chiedi')),
+    risposta,
+    el('details', {}, el('summary', {}, 'Esempi'),
+      el('ul', { className: 'esempi' }, ...info.esempi.map((e) => el('li', {},
+        el('button', { type: 'button', className: 'leggero', onclick: () => { campo.value = e; chiedi(); } }, e))))));
+}
+
 async function mostraMese() {
   const r = await api(`/api/riepilogo?mese=${meseCorrente}`);
   const elenco = el('div', {}, elencoMese(r));
+  const aggiornaElenco = prova(async () => {
+    const testo = ricerca.value.trim();
+    const filtro = filtroPagamento;
+    if (testo.length < 2) return elenco.replaceChildren(elencoMese(r));
+    const trovati = await api(`/api/cerca?q=${encodeURIComponent(testo)}${filtro === null ? '' : `&pagamento=${encodeURIComponent(filtro)}`}`);
+    if (testo !== ricerca.value.trim() || filtro !== filtroPagamento) return;
+    elenco.replaceChildren(trovati.length
+      ? el('ul', { className: 'elenco' }, ...trovati.map((t) =>
+          rigaElenco(t.id, giornoMese(t.data), t.descrizione ?? t.negozio, `${t.negozio}, ${dataBreve(t.data)}`, t.prezzo ?? 0)))
+      : el('p', { className: 'vuoto tenue' }, `Nessun articolo o negozio contiene “${testo}”${filtro === null ? '' : ' con questo pagamento'}.`));
+  });
   let attesa;
   const ricerca = el('input', {
     type: 'search',
@@ -239,18 +291,14 @@ async function mostraMese() {
     ariaLabel: 'Cerca articolo o negozio in tutti i mesi',
     oninput: () => {
       clearTimeout(attesa);
-      attesa = setTimeout(prova(async () => {
-        const testo = ricerca.value.trim();
-        if (testo.length < 2) return elenco.replaceChildren(elencoMese(r));
-        const trovati = await api(`/api/cerca?q=${encodeURIComponent(testo)}`);
-        if (testo !== ricerca.value.trim()) return;
-        elenco.replaceChildren(trovati.length
-          ? el('ul', { className: 'elenco' }, ...trovati.map((t) =>
-              rigaElenco(t.id, giornoMese(t.data), t.descrizione ?? t.negozio, `${t.negozio}, ${dataBreve(t.data)}`, t.prezzo ?? 0)))
-          : el('p', { className: 'vuoto tenue' }, `Nessun articolo o negozio contiene “${testo}”.`));
-      }), 250);
+      attesa = setTimeout(aggiornaElenco, 250);
     },
   });
+  const filtri = [['Tutti i pagamenti', null], ...info.pagamenti.map((p) => [p, p]), ['Non indicato', '']];
+  const filtro = el('select', {
+    ariaLabel: 'Filtra per pagamento',
+    onchange: () => { filtroPagamento = filtri[filtro.selectedIndex][1]; aggiornaElenco(); },
+  }, ...filtri.map(([nome, valore]) => el('option', { selected: valore === filtroPagamento }, nome)));
 
   const precedente = r.mesi.at(-2);
   fascia.replaceChildren(
@@ -270,9 +318,11 @@ async function mostraMese() {
       el('section', {}, el('h2', {}, 'Ultimi sei mesi'), graficoMesi(r.mesi))) : '',
     el('section', { className: 'scheda' },
       el('div', { className: 'titolo-elenco' }, el('h2', {}, 'Spese del mese'),
-        el('label', { className: 'ricerca' }, icona('cerca'), ricerca)),
+        el('div', { className: 'filtri' }, filtro, el('label', { className: 'ricerca' }, icona('cerca'), ricerca))),
       elenco),
+    schedaDomanda(),
     schedaFisse(r.fisse),
+    schedaContratti(r.contratti),
     el('footer', {},
       el('p', { className: 'tenue' }, 'Scontrino lungo? Fai più foto ripetendo 3-4 righe tra una e l’altra, poi sceglile insieme.'),
       telefono && el('p', { className: 'tenue' }, 'Dal telefono, sulla stessa rete Wi-Fi: ',
@@ -333,6 +383,49 @@ function mostraFissa(f = {}) {
   scrollTo(0, 0);
 }
 
+// ---------- Contratti ----------
+
+function mostraContratto(c = {}) {
+  const nome = el('input', { value: c.nome ?? '', required: true, maxLength: 100, placeholder: 'Sorgenia luce' });
+  const scadenza = el('input', { type: 'date', value: c.scadenza ?? '', required: true });
+  const note = el('input', { value: c.note ?? '', maxLength: 300, placeholder: 'disdetta 30 giorni prima' });
+  const torna = async (testo) => { await mostraMese(); avvisa(testo, 'ok'); };
+
+  cambiaSchermo('contratto', el('form', {
+    className: 'scheda modulo singola',
+    onsubmit: prova(async (ev) => {
+      ev.preventDefault();
+      ev.submitter.disabled = true;
+      try {
+        await api(c.id ? `/api/contratti/${c.id}` : '/api/contratti', c.id ? 'PUT' : 'POST',
+          { nome: nome.value, scadenza: scadenza.value, note: note.value });
+      } finally {
+        ev.submitter.disabled = false;
+      }
+      await torna('Salvato.');
+    }),
+  },
+  el('h2', {}, c.id ? 'Modifica contratto' : 'Nuovo contratto'),
+  el('div', { className: 'campi' },
+    el('label', {}, 'Nome', nome), el('label', {}, 'Scadenza', scadenza),
+    el('label', { className: 'larga' }, 'Note (facoltative)', note)),
+  el('p', { className: 'tenue' }, 'Nel nome metti fornitore e tipo: sono le parole che userai nelle domande.'),
+  el('div', { className: 'fondo' },
+    el('button', { className: 'primario' }, 'Salva'),
+    el('button', { type: 'button', onclick: prova(async () => { avvisa(''); await mostraMese(); }) }, 'Annulla'),
+    c.id ? el('button', {
+      type: 'button',
+      className: 'pericolo leggero',
+      onclick: prova(async () => {
+        if (!confirm('Eliminare questo contratto?')) return;
+        await api(`/api/contratti/${c.id}`, 'DELETE');
+        await torna('Eliminato.');
+      }),
+    }, icona('cestino'), 'Elimina') : null)));
+  if (!c.id) nome.focus();
+  scrollTo(0, 0);
+}
+
 // ---------- Scheda scontrino ----------
 
 function mostraScheda(s) {
@@ -341,6 +434,8 @@ function mostraScheda(s) {
   const data = el('input', { type: 'date', value: s.data ?? '', required: true });
   const totale = el('input', { value: perCampo(s.totale), inputMode: 'decimal', required: true, className: 'importo' });
   const note = el('input', { value: s.note ?? '', maxLength: 1000 });
+  const pagamento = el('select', {}, ...['', ...info.pagamenti].map((p) =>
+    el('option', { value: p, selected: p === (s.pagamento ?? '') }, p || 'Non indicato')));
   const corpo = el('tbody');
   const confronto = el('p', { className: 'confronto', role: 'status' });
   const foto = s.foto ?? [];
@@ -384,11 +479,11 @@ function mostraScheda(s) {
   }
   (s.articoli ?? []).forEach(aggiungi);
 
-  // Una bolletta ha di solito una riga sola, pari al totale: correggendo il totale la riga lo segue.
+  // Una bolletta o una spesa dettata ha di solito una riga sola, pari al totale: correggendo il totale la riga lo segue.
   function allineaRiga() {
     const nuovoTotale = centesimi(totale.value);
     const [riga, altra] = leggiArticoli();
-    if (bolletta && riga && !altra && riga.prezzo === totalePrima) {
+    if ((bolletta || s.testo) && riga && !altra && riga.prezzo === totalePrima) {
       corpo.rows[0].querySelector('.importo').value = perCampo(nuovoTotale);
     }
     totalePrima = nuovoTotale;
@@ -397,7 +492,7 @@ function mostraScheda(s) {
 
   async function salva(confermaDoppione = false) {
     const dati = {
-      negozio: negozio.value, data: data.value, totale: centesimi(totale.value), note: note.value,
+      negozio: negozio.value, data: data.value, totale: centesimi(totale.value), note: note.value, pagamento: pagamento.value,
       scadenza: scadenza.value || null, pagata: pagata.checked, periodo: periodo.value, consumo: consumo.value,
       articoli: leggiArticoli(), confermaDoppione,
     };
@@ -440,10 +535,11 @@ function mostraScheda(s) {
       try { await salva(); } finally { invia.disabled = false; }
     }),
   },
-  el('h2', {}, nuovo ? (foto.length || s.pdf ? 'Controlla e salva' : 'Nuova spesa') : 'Modifica'),
+  el('h2', {}, nuovo ? (foto.length || s.pdf || s.testo ? 'Controlla e salva' : 'Nuova spesa') : 'Modifica'),
   el('div', { className: 'campi' },
     el('label', {}, bolletta ? 'Fornitore' : 'Negozio', negozio), el('label', {}, 'Data', data),
-    el('label', {}, 'Totale €', totale), el('label', {}, 'Note', note)),
+    el('label', {}, 'Totale €', totale), el('label', {}, 'Pagamento', pagamento),
+    el('label', { className: 'larga' }, 'Note', note)),
   el('details', { className: 'dati-bolletta', open: bolletta }, el('summary', {}, 'Scadenza e consumi'),
     el('div', { className: 'campi' },
       el('label', {}, 'Scadenza', scadenza),
@@ -459,14 +555,16 @@ function mostraScheda(s) {
       riga.querySelector('input').focus();
       confronta();
     },
-  }, icona('piu'), 'Aggiungi articolo'), info.voce && pulsanteDetta(aggiungiDettati)),
+  }, icona('piu'), 'Aggiungi articolo'), info.voce && pulsanteDetta(el('button', { type: 'button', className: 'leggero' }), {
+    nome: 'Detta articoli', esempio: 'latte uno e cinquanta, pane due euro', percorso: '/api/detta', consegna: aggiungiDettati,
+  })),
   el('div', { className: 'fondo' },
     confronto,
     el('button', { className: 'primario' }, 'Salva'),
     el('button', {
       type: 'button',
       onclick: prova(async () => {
-        if ((modificato || (nuovo && (foto.length || s.pdf))) && !confirm('Uscire senza salvare?')) return;
+        if ((modificato || (nuovo && (foto.length || s.pdf || s.testo))) && !confirm('Uscire senza salvare?')) return;
         avvisa('');
         await mostraMese();
       }),
@@ -514,14 +612,15 @@ function mostraScheda(s) {
 
 const MAX_SECONDI = 60;
 
-// Registra, manda l'audio al server di casa e consegna gli articoli riconosciuti.
-function pulsanteDetta(consegna) {
-  const pulsante = el('button', { type: 'button', className: 'leggero' });
-  const mostra = (nome, testo) => pulsante.replaceChildren(icona(nome), testo);
+// Registra, manda l'audio al server di casa e consegna quello che ha riconosciuto.
+function pulsanteDetta(pulsante, { nome, esempio, percorso, consegna }) {
+  // Se nel frattempo si è aperta un'altra schermata, il risultato non deve sostituirla.
+  const inVista = () => pulsante.isConnected && !pulsante.closest('[hidden]');
+  const mostra = (segno, testo) => pulsante.replaceChildren(icona(segno), testo);
   const aRiposo = () => {
     pulsante.disabled = false;
     pulsante.classList.remove('registra');
-    mostra('microfono', 'Detta articoli');
+    mostra('microfono', nome);
   };
   let registratore = null;
 
@@ -543,7 +642,10 @@ function pulsanteDetta(consegna) {
         : 'Microfono non disponibile.');
     }
     const spegni = () => flusso.getTracks().forEach((t) => t.stop());
-    if (!pulsante.isConnected) return spegni(); // scheda chiusa durante la richiesta
+    if (!inVista()) { // schermata cambiata durante la richiesta
+      spegni();
+      return aRiposo();
+    }
 
     const pezzi = [];
     let annullata = false;
@@ -561,13 +663,13 @@ function pulsanteDetta(consegna) {
       spegni();
       registratore = null;
       annullaDettatura = null;
-      if (annullata) return;
+      if (annullata) return aRiposo();
       pulsante.disabled = true;
       pulsante.classList.remove('registra');
       mostra('attesa', 'Trascrivo…');
       try {
-        const esito = await api('/api/detta', 'POST', new Blob(pezzi));
-        if (pulsante.isConnected) consegna(esito);
+        const esito = await api(percorso, 'POST', new Blob(pezzi));
+        if (inVista()) consegna(esito);
       } finally {
         aRiposo();
       }
@@ -577,13 +679,26 @@ function pulsanteDetta(consegna) {
     pulsante.disabled = false;
     pulsante.classList.add('registra');
     conta();
-    avvisa('Ti ascolto. Esempio: “latte uno e cinquanta, pane due euro”.');
+    avvisa(`Ti ascolto. Esempio: “${esempio}”.`);
   }
 
   pulsante.addEventListener('click', prova(() => (registratore ? registratore.stop() : registra())));
   aRiposo();
   return pulsante;
 }
+
+const pulsanteVoce = document.getElementById('voce');
+pulsanteDetta(pulsanteVoce, {
+  nome: 'A voce',
+  esempio: 'quaranta euro benzina da Q8 con carta',
+  percorso: '/api/detta-spesa',
+  consegna: (s) => {
+    if (!s.articoli.length) return avvisa(s.testo ? `Ho sentito “${s.testo}”, ma non ho riconosciuto la spesa.` : 'Non ho sentito niente. Riprova.', 'errore');
+    mostraScheda(s);
+    const mancanti = [!s.negozio && 'negozio', s.totale === null && 'importo'].filter(Boolean);
+    avvisa(`Ho sentito “${s.testo}”.${mancanti.length ? ` Manca: ${mancanti.join(', ')}.` : ' Controlla prima di salvare.'}`, mancanti.length ? 'errore' : 'ok');
+  },
+});
 
 async function apri(id) {
   avvisa('');
@@ -674,6 +789,7 @@ document.getElementById('manuale').addEventListener('click', () => {
 async function avvia() {
   info = await api('/api/info');
   document.getElementById('bolletta').hidden = !info.pdf;
+  pulsanteVoce.hidden = !info.voce;
   await mostraMese();
 }
 

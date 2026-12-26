@@ -22,7 +22,7 @@ export const CATEGORIE = [
   'Abbigliamento', 'Altro',
 ];
 
-const NEGOZI = [
+export const NEGOZI = [
   'Esselunga', 'Conad', 'Coop', 'Lidl', 'Eurospin', 'Carrefour', 'Aldi', 'Penny', 'Despar', 'Interspar',
   'Eurospar', 'Bennet', 'Famila', 'Crai', 'Todis', 'Tigros', 'Iperal', 'Pam', 'Panorama', 'Sigma', 'Simply',
   'Auchan', 'Unes', 'Tigotà', 'Acqua & Sapone', 'NaturaSì', 'Il Gigante', 'Dpiù', 'MD', 'Ikea', 'Decathlon',

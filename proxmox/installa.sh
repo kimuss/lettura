@@ -150,6 +150,7 @@ for _ in $(seq 20); do
     echo "             http://$IP:3000   (senza dettatura)"
     echo "  Impronta del certificato: $(openssl x509 -in "$CERT/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2)"
     echo "  Codice:    $(cat "$DATI/codice.txt")"
+    echo "  Chiave per Home Assistant: nel file $DATI/chiave-assistente.txt"
     exit 0
   fi
   sleep 1
