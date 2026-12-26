@@ -46,10 +46,10 @@ else
   DISCO=${DISCO:-$(scegli_archivio rootdir "Dove metto il disco della LXC?")}
   TEMPLATE=${TEMPLATE:-$(scegli_archivio vztmpl "Dove scarico il modello Debian?")}
   ID=$(pvesh get /cluster/nextid | tr -d '"')
-  conferma "Creo la LXC $ID ($NOME)?"$'\n\n'"Debian 12, 2 core, 4 GB RAM, disco 8 GB su $DISCO"$'\n'"Rete $RETE con indirizzo automatico (DHCP)"$'\n'"Avvio insieme a Proxmox"
+  conferma "Creo la LXC $ID ($NOME)?"$'\n\n'"Debian 13, 2 core, 4 GB RAM, disco 8 GB su $DISCO"$'\n'"Rete $RETE con indirizzo automatico (DHCP)"$'\n'"Avvio insieme a Proxmox"
   pveam update >/dev/null || errore "elenco dei modelli non aggiornabile: controlla la rete del nodo."
-  MODELLO=$(pveam available --section system | awk '$2 ~ /^debian-12-standard.*amd64/ {print $2}' | sort -V | tail -n 1)
-  [ -n "$MODELLO" ] || errore "modello Debian 12 non trovato."
+  MODELLO=$(pveam available --section system | awk '$2 ~ /^debian-13-standard.*amd64/ {print $2}' | sort -V | tail -n 1)
+  [ -n "$MODELLO" ] || errore "modello Debian 13 non trovato: aggiorna Proxmox."
   pveam list "$TEMPLATE" | grep -F "$MODELLO" >/dev/null || pveam download "$TEMPLATE" "$MODELLO"
   echo "Creo la LXC $ID..."
   pct create "$ID" "$TEMPLATE:vztmpl/$MODELLO" \

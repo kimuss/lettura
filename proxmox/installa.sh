@@ -17,7 +17,10 @@ PROVA=$(mktemp -d)
 trap 'rm -rf "$TMP" "$PROVA"' EXIT
 
 echo "== Pacchetti"
-PACCHETTI="ca-certificates curl xz-utils libatomic1 python3-venv openssl poppler-utils libgl1 libglib2.0-0"
+# Da Debian 13 questa libreria ha un altro nome.
+GLIB=libglib2.0-0t64
+[ "$(. /etc/os-release; echo "$VERSION_ID")" != 12 ] || GLIB=libglib2.0-0
+PACCHETTI="ca-certificates curl xz-utils libatomic1 python3-venv openssl poppler-utils libgl1 $GLIB"
 # shellcheck disable=SC2086
 if ! dpkg -s $PACCHETTI >/dev/null 2>&1; then
   apt-get update -q
