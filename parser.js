@@ -48,17 +48,18 @@ export function unisciRighe(pezzi) {
     let distanza = Infinity;
     for (const r of righe) {
       const d = Math.abs(r.fineY - p.y);
-      if (p.x >= r.r - p.h * 0.5 && d < Math.max(r.h, p.h) * 0.7 && d < distanza) {
+      // I riquadri di due parole vicine possono sovrapporsi un po': conta che "p" stia quasi tutto a destra.
+      if (r.r - p.x <= Math.min(p.h * 1.5, (p.r - p.x) / 2, (r.r - r.x) / 2) && d < Math.max(r.h, p.h) * 0.7 && d < distanza) {
         migliore = r;
         distanza = d;
       }
     }
     if (migliore) {
       migliore.t += ' ' + p.t;
-      migliore.r = p.r;
+      migliore.r = Math.max(migliore.r, p.r);
       migliore.fineY = p.fineY ?? p.y;
     } else {
-      righe.push({ t: p.t, r: p.r, y: p.y, fineY: p.fineY ?? p.y, h: p.h });
+      righe.push({ t: p.t, x: p.x, r: p.r, y: p.y, fineY: p.fineY ?? p.y, h: p.h });
     }
   }
   return righe.sort((a, b) => a.y - b.y).map((r) => r.t.replace(/\s+/g, ' ').trim());
@@ -119,15 +120,48 @@ const PERCENTO_DOPO = new RegExp(String.raw`(?<=${IMPORTO}\s*€?)\s*(?<!\d)\d{1
 const INTERA_DOPO = new RegExp(String.raw`(?<=\s${IMPORTO}\s*€?)\s+(?:0?4|0?5|10|22)$`);
 const DECIMALE_DOPO = new RegExp(String.raw`(?<=\s${IMPORTO}\s*€?)\s+${ALIQUOTA}\s*[A-Z*]{0,2}$`);
 const DECIMALE_PRIMA = new RegExp(String.raw`\s${ALIQUOTA}\s?%?\s+${IMPORTO}\s*[A-Z*]{0,2}$`);
+// Segno stampato accanto al prezzo ("4,29*"): l'OCR può leggere l'asterisco in altri modi.
+const SEGNO_DOPO = /(\d\s?[.,]\s?\d{2})(?:\s?[*°•'"]|[xX×](?=\s|$))\s*/g;
 const SOLO_ALIQUOTA = new RegExp(String.raw`\s${ALIQUOTA}$`);
+
+// "2 X 2,15 22,00": l'ultimo importo è l'IVA se non è il risultato del conto.
+function togliIvaQuantita(riga) {
+  const m = /^(?:n\.?\s?)?(\d+(?:[.,]\d+)?)\D*?[xX*×]\s*€?\s*(\d+)\s?[.,]\s?(\d{2})/i.exec(riga);
+  const fine = prezzoFinale(riga);
+  if (!m || !fine || !DECIMALE_DOPO.test(riga)) return riga;
+  const conto = Number(m[1].replace(',', '.')) * (Number(m[2]) * 100 + Number(m[3]));
+  return Math.abs(conto - fine.cent) <= 1 ? riga : riga.replace(DECIMALE_DOPO, '');
+}
+
+// Descrizione letta in due pezzi: "LIMONI 2,23" e "CON FOGLIA 04,00" sono un solo articolo.
+// Il primo ha il prezzo senza IVA, il secondo l'IVA senza prezzo.
+function riunisciSpezzate(righe) {
+  const uscita = [];
+  for (const riga of righe) {
+    const prima = uscita.at(-1) ?? '';
+    const prezzo = prezzoFinale(prima);
+    const spezzata = SOLO_ALIQUOTA.test(riga) && !DECIMALE_DOPO.test(riga) && !QUANTITA.test(riga) && /\p{L}{2}/u.test(riga)
+      && prezzo?.cent > 0 && /\p{L}{2}/u.test(prezzo.prima) && !prezzoFinale(prezzo.prima) && !QUANTITA.test(prima)
+      && !SOLO_ALIQUOTA.test(prima) && !TOTALE.test(prima) && !SUBTOTALE.test(prima)
+      // Dopo "4 X 0,12 22,00" l'articolo non ripete l'IVA: è completo così.
+      && !QUANTITA.test(uscita.at(-2) ?? '');
+    if (spezzata) {
+      const aliquota = riga.match(SOLO_ALIQUOTA)[0];
+      uscita[uscita.length - 1] = `${prezzo.prima} ${riga.replace(SOLO_ALIQUOTA, '')}${prima.slice(prezzo.prima.length)}${aliquota}`;
+    } else uscita.push(riga);
+  }
+  return uscita;
+}
 
 // Toglie l'IVA stampata dopo il prezzo. Senza "%" un "4,00" finale può essere un prezzo vero:
 // lo si considera IVA solo se lo scontrino ha di solito l'aliquota in fondo.
-function togliIvaFinale(righe) {
+function togliIvaFinale(lette) {
+  let righe = lette.map((r) => (QUANTITA.test(r) ? r : r.replace(SEGNO_DOPO, '$1 ').trim()));
   const conta = (forma, altra) => righe.filter((r) => forma.test(r) && !altra.test(r) && !QUANTITA.test(r)).length;
   const inFondo = conta(DECIMALE_DOPO, DECIMALE_PRIMA) > conta(DECIMALE_PRIMA, DECIMALE_DOPO);
+  if (inFondo) righe = riunisciSpezzate(righe);
   return righe.map((riga) => {
-    if (QUANTITA.test(riga) && !PERCENTO_DOPO.test(riga)) return riga;
+    if (QUANTITA.test(riga) && !PERCENTO_DOPO.test(riga)) return inFondo ? togliIvaQuantita(riga) : riga;
     const senza = riga.replace(PERCENTO_DOPO, '').replace(INTERA_DOPO, '');
     return inFondo ? senza.replace(DECIMALE_DOPO, '') : senza;
   });
