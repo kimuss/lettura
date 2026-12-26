@@ -47,7 +47,7 @@ I browser danno il microfono solo a pagine sicure: usare `https://INDIRIZZO:3443
 ## Uso sul PC Windows
 
 1. Doppio clic su `avvia.cmd`: si apre http://localhost:3000.
-2. **Leggi scontrino**: scegli la foto, controlla i dati, salva. L'app avvisa se la somma degli articoli non torna col totale.
+2. **Leggi scontrino**: scegli la foto, controlla i dati, salva. Se la somma non torna col totale, l'app corregge da sola il prezzo sbagliato quando la soluzione è una sola; altrimenti segna le righe sospette. Si può salvare lo stesso: vale il totale dello scontrino e la differenza va in "Non assegnato".
 3. **Aggiungi a mano**: per spese senza foto.
 
 Se cambi la categoria di un articolo e salvi, la volta dopo viene proposta quella.
