@@ -14,6 +14,7 @@ Alla fine compaiono indirizzo e codice di accesso. Lo stesso comando, rilanciato
 
 - Per usare una LXC Debian già esistente, aggiungere in fondo `_ NUMERO`.
 - Altra rete: aggiungere `RETE=vmbr1` davanti.
+- Core: 4 (o quelli del nodo, se meno). Per un altro numero `CORE=2` davanti; su una LXC già creata `pct set NUMERO --cores 4 --cpuunits 50`. `cpuunits 50` dà la precedenza alle altre macchine quando il processore è pieno.
 - Senza GitHub, da PowerShell in questa cartella:
 
 ```powershell

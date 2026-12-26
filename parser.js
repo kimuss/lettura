@@ -110,14 +110,36 @@ const NON_ARTICOLO = /^(descrizione|prezzo|euro|iva)\b|p\.?\s?iva|documento\s?co
 const QUANTITA = /^(?:n\.?\s?)?\d+(?:[.,]\d+)?\s*(?:kg|pz|g)?\s*[xX*×]\s*€?\s*\d+\s?[.,]\s?\d{2}(?:\s*€?(?:\/kg)?)?/i;
 
 const pulisciDescrizione = (s) =>
-  s.replace(/\s+(?:\d{1,2}(?:[.,]\d{1,2})?\s?%|VI\*?|€)\s*$/i, '').replace(/^[^\p{L}\d]+|[\s.:;*_-]+$/gu, '').trim();
+  s.replace(/(?:^|\s+)(?:\d{1,2}(?:[.,]\d{1,2})?\s?%|(?:0?4|0?5|10|22)[.,]00|VI\*?|€)\s*$/i, '').replace(/^[^\p{L}\d]+|[\s.:;*_-]+$/gu, '').trim();
+
+// Colonna IVA: "4%", "4,00%" oppure, se il simbolo non è stampato o letto, "4,00" e "22".
+const IMPORTO = String.raw`\d{1,4}\s?[.,]\s?\d{2}[-–—]?`;
+const ALIQUOTA = String.raw`(?:0?4|0?5|10|22)\s?[.,]\s?00`;
+const PERCENTO_DOPO = new RegExp(String.raw`(?<=${IMPORTO}\s*€?)\s*(?<!\d)\d{1,2}(?:\s?[.,]\s?\d{1,2})?\s?%\s*[A-Z*]{0,2}$`);
+const INTERA_DOPO = new RegExp(String.raw`(?<=\s${IMPORTO}\s*€?)\s+(?:0?4|0?5|10|22)$`);
+const DECIMALE_DOPO = new RegExp(String.raw`(?<=\s${IMPORTO}\s*€?)\s+${ALIQUOTA}\s*[A-Z*]{0,2}$`);
+const DECIMALE_PRIMA = new RegExp(String.raw`\s${ALIQUOTA}\s?%?\s+${IMPORTO}\s*[A-Z*]{0,2}$`);
+const SOLO_ALIQUOTA = new RegExp(String.raw`\s${ALIQUOTA}$`);
+
+// Toglie l'IVA stampata dopo il prezzo. Senza "%" un "4,00" finale può essere un prezzo vero:
+// lo si considera IVA solo se lo scontrino ha di solito l'aliquota in fondo.
+function togliIvaFinale(righe) {
+  const conta = (forma, altra) => righe.filter((r) => forma.test(r) && !altra.test(r) && !QUANTITA.test(r)).length;
+  const inFondo = conta(DECIMALE_DOPO, DECIMALE_PRIMA) > conta(DECIMALE_PRIMA, DECIMALE_DOPO);
+  return righe.map((riga) => {
+    if (QUANTITA.test(riga) && !PERCENTO_DOPO.test(riga)) return riga;
+    const senza = riga.replace(PERCENTO_DOPO, '').replace(INTERA_DOPO, '');
+    return inFondo ? senza.replace(DECIMALE_DOPO, '') : senza;
+  });
+}
 
 export function analizzaRighe(righe, oggi) {
   let totale = null;
   let sospesa = ''; // descrizione rimasta senza prezzo, in attesa della riga "2 x 1,20  2,40"
+  let soloIva = null; // ultimo articolo, se il suo prezzo può essere in realtà l'aliquota
   const articoli = [];
 
-  for (const riga of righe) {
+  for (const riga of togliIvaFinale(righe)) {
     const prezzo = prezzoFinale(riga);
     if (SUBTOTALE.test(riga)) continue;
     if (TOTALE.test(riga) && !NON_TOTALE.test(riga)) {
@@ -139,6 +161,15 @@ export function analizzaRighe(righe, oggi) {
     }
 
     let descrizione = pulisciDescrizione(prezzo.prima);
+    if (!descrizione && soloIva) {
+      // "LATTE 4,00" e sotto, da solo, "1,59": il primo era l'IVA.
+      soloIva.prezzo = prezzo.cent;
+      soloIva = null;
+      continue;
+    }
+    soloIva = null;
+    // Prezzo finito sulla riga sotto: l'aliquota, da una parte o dall'altra, dice che è un articolo.
+    if (!descrizione && (/%$/.test(sospesa) || /\d\s?%$/.test(prezzo.prima))) descrizione = pulisciDescrizione(sospesa);
     if (QUANTITA.test(riga)) {
       // Senza un secondo importo è solo il dettaglio di un articolo che ha già il suo prezzo.
       const resto = riga.replace(QUANTITA, '').trim();
@@ -149,6 +180,7 @@ export function analizzaRighe(righe, oggi) {
     if ((descrizione.match(/\p{L}/gu) || []).length < 2) continue;
     const cent = /^(sconto|buono|abbuono)/i.test(descrizione) ? -Math.abs(prezzo.cent) : prezzo.cent;
     articoli.push({ descrizione, prezzo: cent, categoria: indovinaCategoria(descrizione) });
+    if (SOLO_ALIQUOTA.test(riga) && !QUANTITA.test(riga)) soloIva = articoli.at(-1);
   }
 
   return { negozio: trovaNegozio(righe), data: trovaData(righe, oggi), totale, articoli };
