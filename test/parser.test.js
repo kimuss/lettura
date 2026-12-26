@@ -87,3 +87,30 @@ test('foto molto inclinata: conta il bordo destro della descrizione', () => {
   ]);
   assert.deepEqual(righe, ['LATTE INTERO 1,59', 'PANE FRESCO 2,30']);
 });
+
+test('l’IVA non viene scambiata per il prezzo, ovunque sia stampata', () => {
+  const casi = [
+    ['LATTE 4,00% 1,59', 'PANE 10,00% 2,30'],
+    ['LATTE 4,00 1,59', 'PANE 10,00 2,30'],
+    ['LATTE 1,59 4,00', 'PANE 2,30 10,00'],
+    ['LATTE 1,59 4,00 A', 'PANE 2,30 10,00 B'],
+    ['LATTE 1,59 4,00%', 'PANE 2,30 10%'],
+    ['LATTE 1,59 4', 'PANE 2,30 10'],
+    ['LATTE 4,00%', '1,59', 'PANE 10%', '2,30'],
+    ['LATTE 4,00', '1,59', 'PANE 10,00', '2,30'],
+    ['LATTE', '4,00% 1,59', 'PANE', '10% 2,30'],
+  ];
+  for (const righe of casi) {
+    const s = analizzaRighe(['COOP', ...righe, 'TOTALE 3,89'], OGGI);
+    assert.deepEqual(s.articoli.map((a) => [a.descrizione, a.prezzo]), [['LATTE', 159], ['PANE', 230]], righe.join(' | '));
+  }
+});
+
+test('un prezzo uguale a un’aliquota resta un prezzo', () => {
+  const prezzi = (...righe) => analizzaRighe([...righe, 'TOTALE 99,00'], OGGI).articoli.map((a) => [a.descrizione, a.prezzo]);
+  assert.deepEqual(prezzi('LATTE 4,00% 1,59', 'OLIO 4,00% 10,00', 'VINO 22,00% 4,00'), [['LATTE', 159], ['OLIO', 1000], ['VINO', 400]]);
+  assert.deepEqual(prezzi('LATTE 4,00 1,59', 'OLIO 4,00 10,00'), [['LATTE', 159], ['OLIO', 1000]]);
+  assert.deepEqual(prezzi('LATTE 1,59 4,00', 'OLIO 10,00 4,00'), [['LATTE', 159], ['OLIO', 1000]]);
+  assert.deepEqual(prezzi('OLIO 4,00', 'PANE 2,30'), [['OLIO', 400], ['PANE', 230]]);
+  assert.deepEqual(prezzi('VINO', '2 x 2,00 4,00'), [['VINO', 400]]);
+});
