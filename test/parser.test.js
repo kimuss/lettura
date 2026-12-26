@@ -114,3 +114,35 @@ test('un prezzo uguale a un’aliquota resta un prezzo', () => {
   assert.deepEqual(prezzi('OLIO 4,00', 'PANE 2,30'), [['OLIO', 400], ['PANE', 230]]);
   assert.deepEqual(prezzi('VINO', '2 x 2,00 4,00'), [['VINO', 400]]);
 });
+
+test('scontrino Carrefour: asterisco accanto al prezzo, quantità sopra l’articolo, IVA in fondo', () => {
+  const s = analizzaRighe([
+    'CARREFOUR', 'DOCUMENTO COMMERCIALE', 'di vendita o prestazione', 'DESCRIZIONE PREZZO %Iva',
+    'FRISK CLEAN BREATH P 1,99 10,00', '4 X 0,12 22,00', 'SHOPPER BIO CARREFOU 0,48', 'DURACELL POWERB STIL 6,99 22,00',
+    'CONFETTURA LAMPONI R 4,29* 10,00', 'NPG CRF PRT 29 PUNT 20', '2 X 2,15 22,00', 'VELINE 3 VELI BOX CR 4,30',
+    'EXTRA MAND. ANACAR.S 3,56 10,00', 'Sconto SPESAMICA -1,07', 'BIGNE\' TARTARUGHE 0,85 04,00', '6 UOVA ABF TERRA NAT 2,79 10,00',
+    'LIMONI 2,23', 'CON FOGLIA SF 04,00', 'SAC COMPOSTABILE 0,02 22,00', 'DRINK RISO NOCCIOLA 2,10*',
+  ], OGGI);
+  assert.deepEqual(s.articoli.map((a) => [a.descrizione, a.prezzo]), [
+    ['FRISK CLEAN BREATH P', 199], ['SHOPPER BIO CARREFOU', 48], ['DURACELL POWERB STIL', 699], ['CONFETTURA LAMPONI R', 429],
+    ['VELINE 3 VELI BOX CR', 430], ['EXTRA MAND. ANACAR.S', 356], ['Sconto SPESAMICA', -107], ['BIGNE\' TARTARUGHE', 85],
+    ['6 UOVA ABF TERRA NAT', 279], ['LIMONI CON FOGLIA SF', 223], ['SAC COMPOSTABILE', 2], ['DRINK RISO NOCCIOLA', 210],
+  ]);
+});
+
+test('asterisco letto in modi diversi', () => {
+  for (const prezzo of ['4,29*', '4,29 *', '4,29°', '4,29x', '4,29*10,00', '4,29* 10,00%']) {
+    const riga = /10,00/.test(prezzo) ? prezzo : `${prezzo} 10,00`;
+    const s = analizzaRighe(['LATTE 1,59 04,00', `CONFETTURA ${riga}`, 'PANE 2,30 04,00'], OGGI);
+    assert.deepEqual(s.articoli.map((a) => a.prezzo), [159, 429, 230], prezzo);
+  }
+});
+
+test('parole della stessa riga con riquadri un po’ sovrapposti', () => {
+  const righe = unisciRighe([
+    { t: 'OLIVE DOLCI', x: 172, r: 330, y: 560, h: 18 }, { t: '3,95', x: 422, r: 460, y: 558, h: 18 },
+    { t: 'LIMONI', x: 172, r: 232, y: 580, h: 18 }, { t: 'CON FOGLIA SF', x: 216, r: 340, y: 577, h: 18 },
+    { t: '2,23', x: 422, r: 460, y: 575, h: 18 }, { t: '04,00', x: 472, r: 520, y: 578, h: 18 },
+  ]);
+  assert.deepEqual(righe, ['OLIVE DOLCI 3,95', 'LIMONI CON FOGLIA SF 2,23 04,00']);
+});
