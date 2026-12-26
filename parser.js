@@ -65,9 +65,9 @@ export function unisciRighe(pezzi) {
   return righe.sort((a, b) => a.y - b.y).map((r) => r.t.replace(/\s+/g, ' ').trim());
 }
 
-// Prezzo a fine riga. Accetta "1,59", "1 ,59", "1.234,56", "-0,50", "0,50-", "l,59" e una sigla IVA finale.
+// Prezzo a fine riga. Accetta "1,59", "1 ,59", "1.234,56", "-0,50", "0,50-", "l,59" e una sigla IVA finale ("A", "N4").
 const PREZZO_FINALE =
-  /(?:^|[\s€]|(?<=%))([-–—]?)\s*€?\s*((?:\d{1,3}\.(?=\d{3}[.,]))?[\dOoIl]{1,4})\s?[.,]\s?([\dOoIle]{2})\s*(?:€|EUR)?\s*([-–—]?)\s*(?:[A-Z*]{1,2})?$/;
+  /(?:^|[\s€]|(?<=%))([-–—]?)\s*€?\s*((?:\d{1,3}\.(?=\d{3}[.,]))?[\dOoIl]{1,4})\s?[.,]\s?([\dOoIle]{2})\s*(?:€|EUR)?\s*([-–—]?)\s*(?:[A-Z*]{1,2}|N\d)?$/;
 
 export function prezzoFinale(riga) {
   const m = PREZZO_FINALE.exec(riga);
@@ -124,12 +124,16 @@ const DECIMALE_PRIMA = new RegExp(String.raw`\s${ALIQUOTA}\s?%?\s+${IMPORTO}\s*[
 const SEGNO_DOPO = /(\d\s?[.,]\s?\d{2})(?:\s?[*°•'"]|[xX×](?=\s|$))\s*/g;
 const SOLO_ALIQUOTA = new RegExp(String.raw`\s${ALIQUOTA}$`);
 
+// "2 X 2,15": quanto fa, in centesimi.
+function contoQuantita(riga) {
+  const m = /^(?:n\.?\s?)?(\d+(?:[.,]\d+)?)\D*?[xX*×]\s*€?\s*(\d+)\s?[.,]\s?(\d{2})/i.exec(riga);
+  return m && Math.round(Number(m[1].replace(',', '.')) * (Number(m[2]) * 100 + Number(m[3])));
+}
+
 // "2 X 2,15 22,00": l'ultimo importo è l'IVA se non è il risultato del conto.
 function togliIvaQuantita(riga) {
-  const m = /^(?:n\.?\s?)?(\d+(?:[.,]\d+)?)\D*?[xX*×]\s*€?\s*(\d+)\s?[.,]\s?(\d{2})/i.exec(riga);
-  const fine = prezzoFinale(riga);
-  if (!m || !fine || !DECIMALE_DOPO.test(riga)) return riga;
-  const conto = Number(m[1].replace(',', '.')) * (Number(m[2]) * 100 + Number(m[3]));
+  const [conto, fine] = [contoQuantita(riga), prezzoFinale(riga)];
+  if (conto === null || !fine || !DECIMALE_DOPO.test(riga)) return riga;
   return Math.abs(conto - fine.cent) <= 1 ? riga : riga.replace(DECIMALE_DOPO, '');
 }
 
@@ -160,23 +164,35 @@ function togliIvaFinale(lette) {
   const conta = (forma, altra) => righe.filter((r) => forma.test(r) && !altra.test(r) && !QUANTITA.test(r)).length;
   const inFondo = conta(DECIMALE_DOPO, DECIMALE_PRIMA) > conta(DECIMALE_PRIMA, DECIMALE_DOPO);
   if (inFondo) righe = riunisciSpezzate(righe);
-  return righe.map((riga) => {
+  righe = righe.map((riga) => {
     if (QUANTITA.test(riga) && !PERCENTO_DOPO.test(riga)) return inFondo ? togliIvaQuantita(riga) : riga;
     const senza = riga.replace(PERCENTO_DOPO, '').replace(INTERA_DOPO, '');
     return inFondo ? senza.replace(DECIMALE_DOPO, '') : senza;
   });
+  return { righe, inFondo };
 }
 
+// Un articolo può avere anche, per i controlli di unisci.js:
+// conto: quanto fa la riga "2 X 1,25" stampata sopra, se è diverso dal prezzo letto;
+// ignoto: il prezzo non è stato letto, al suo posto c'era solo l'IVA.
 export function analizzaRighe(righe, oggi) {
   let totale = null;
+  let sconti = null; // "Totale sconti", se stampato
+  let conto = null; // risultato di "2 X 1,25", in attesa dell'articolo sulla riga sotto
   let sospesa = ''; // descrizione rimasta senza prezzo, in attesa della riga "2 x 1,20  2,40"
   let soloIva = null; // ultimo articolo, se il suo prezzo può essere in realtà l'aliquota
   const articoli = [];
 
-  for (const riga of togliIvaFinale(righe)) {
+  const pulite = togliIvaFinale(righe);
+  for (const riga of pulite.righe) {
     const prezzo = prezzoFinale(riga);
     if (SUBTOTALE.test(riga)) continue;
-    if (TOTALE.test(riga) && !NON_TOTALE.test(riga)) {
+    if (TOTALE.test(riga)) {
+      // "Totale sconti -13,25" riassume righe già lette: non è né un articolo né il totale.
+      if (NON_TOTALE.test(riga)) {
+        if (/sconti/i.test(riga) && prezzo) sconti = Math.abs(prezzo.cent);
+        continue;
+      }
       if (prezzo) {
         totale = prezzo.cent;
         break;
@@ -189,8 +205,22 @@ export function analizzaRighe(righe, oggi) {
       continue;
     }
     if (NON_ARTICOLO.test(riga)) continue;
+    // Senza un secondo importo la quantità riguarda l'articolo sopra, se il prezzo torna, o quello sotto.
+    if (QUANTITA.test(riga) && !prezzoFinale(riga.replace(QUANTITA, '').trim())) {
+      const fa = contoQuantita(riga);
+      conto = articoli.at(-1)?.prezzo === fa ? null : fa;
+      soloIva = null;
+      continue;
+    }
     if (!prezzo) {
-      sospesa = QUANTITA.test(riga) ? sospesa : riga;
+      const nome = pulisciDescrizione(riga);
+      if (pulite.inFondo && conto && (nome.match(/\p{L}/gu) || []).length >= 2) {
+        // Prezzo non letto, ma la riga sopra dice quanto fa.
+        articoli.push({ descrizione: nome, prezzo: conto, categoria: indovinaCategoria(nome) });
+        soloIva = articoli.at(-1); // se il prezzo è da solo sulla riga sotto, vale quello
+        sospesa = '';
+      } else sospesa = riga;
+      conto = null;
       continue;
     }
 
@@ -198,6 +228,7 @@ export function analizzaRighe(righe, oggi) {
     if (!descrizione && soloIva) {
       // "LATTE 4,00" e sotto, da solo, "1,59": il primo era l'IVA.
       soloIva.prezzo = prezzo.cent;
+      delete soloIva.ignoto;
       soloIva = null;
       continue;
     }
@@ -205,17 +236,22 @@ export function analizzaRighe(righe, oggi) {
     // Prezzo finito sulla riga sotto: l'aliquota, da una parte o dall'altra, dice che è un articolo.
     if (!descrizione && (/%$/.test(sospesa) || /\d\s?%$/.test(prezzo.prima))) descrizione = pulisciDescrizione(sospesa);
     if (QUANTITA.test(riga)) {
-      // Senza un secondo importo è solo il dettaglio di un articolo che ha già il suo prezzo.
-      const resto = riga.replace(QUANTITA, '').trim();
-      if (!resto || !sospesa) continue;
+      conto = null;
+      if (!sospesa) continue;
       descrizione = pulisciDescrizione(sospesa);
     }
     sospesa = '';
     if ((descrizione.match(/\p{L}/gu) || []).length < 2) continue;
     const cent = /^(sconto|buono|abbuono)/i.test(descrizione) ? -Math.abs(prezzo.cent) : prezzo.cent;
-    articoli.push({ descrizione, prezzo: cent, categoria: indovinaCategoria(descrizione) });
-    if (SOLO_ALIQUOTA.test(riga) && !QUANTITA.test(riga)) soloIva = articoli.at(-1);
+    const articolo = { descrizione, prezzo: cent, categoria: indovinaCategoria(descrizione) };
+    articoli.push(articolo);
+    if (SOLO_ALIQUOTA.test(riga) && !QUANTITA.test(riga)) {
+      soloIva = articolo;
+      if (pulite.inFondo && conto === null) articolo.ignoto = true;
+    }
+    if (conto !== null && conto !== cent && cent > 0) articolo.conto = conto;
+    conto = null;
   }
 
-  return { negozio: trovaNegozio(righe), data: trovaData(righe, oggi), totale, articoli };
+  return { negozio: trovaNegozio(righe), data: trovaData(righe, oggi), totale, articoli, ...(sconti !== null && { sconti }) };
 }

@@ -97,8 +97,81 @@ const scarto = (s) =>
     ? Infinity
     : Math.abs(s.totale - s.articoli.reduce((t, a) => t + a.prezzo, 0));
 
-// Lettura completa: data presente e somma degli articoli uguale al totale.
-export const quadra = (s) => scarto(s) === 0 && s.data !== null;
+// Lettura completa: data presente e somma degli articoli uguale al totale, senza prezzi ricavati per differenza.
+export const quadra = (s) => scarto(s) === 0 && s.data !== null && !s.stimato;
+
+const inEuro = (cent) => (cent / 100).toFixed(2).replace('.', ',');
+
+function* gruppi(elementi) {
+  for (const a of elementi) yield [a];
+  for (const [i, a] of elementi.entries()) for (const b of elementi.slice(i + 1)) if (a.n !== b.n) yield [a, b];
+}
+
+// Correzioni possibili: il conto "2 X 1,25" e ciò che le altre letture dicono di diverso.
+function correzioni(articoli, altre) {
+  const possibili = new Map();
+  const proponi = (c) => possibili.set(`${c.n} ${c.prezzo} ${c.nuovo ? chiave(c.nuovo.descrizione) : ''}`, c);
+  articoli.forEach((a, n) => a.conto && proponi({ n, prezzo: a.conto, delta: a.conto - a.prezzo }));
+  for (const altra of altre) {
+    let da = 0;
+    for (const b of altra.articoli) {
+      if (b.ignoto) continue;
+      const kb = chiave(b.descrizione);
+      const n = articoli.findIndex((a, i) => {
+        const ka = chiave(a.descrizione);
+        return i >= da && distanza(ka, kb) <= Math.max(ka.length, kb.length) * 0.25;
+      });
+      if (n >= 0) {
+        if (articoli[n].prezzo !== b.prezzo) proponi({ n, prezzo: b.prezzo, delta: b.prezzo - articoli[n].prezzo });
+        da = n + 1;
+      } else proponi({ n: da - 0.5, prezzo: b.prezzo, delta: b.prezzo, nuovo: b });
+    }
+  }
+  return [...possibili.values()];
+}
+
+// Se la somma non fa il totale prova a trovare da sola il prezzo sbagliato; altrimenti segna le righe sospette.
+// Corregge solo quando la soluzione è una: nel dubbio non tocca niente.
+export function sistema(s, altre = []) {
+  let articoli = s.articoli.map((a) => ({ ...a }));
+  const manca = () => s.totale - articoli.reduce((t, a) => t + a.prezzo, 0);
+  let stimato = false;
+
+  if (s.totale !== null && articoli.length && manca() !== 0) {
+    const giuste = [];
+    for (const g of gruppi(correzioni(articoli, altre))) {
+      if (giuste.length && g.length > giuste[0].length) break;
+      if (g.reduce((t, c) => t + c.delta, 0) === manca()) giuste.push(g);
+    }
+    if (giuste.length === 1) {
+      const nuovi = [];
+      for (const c of giuste[0]) {
+        if (c.nuovo) nuovi.push(c);
+        else Object.assign(articoli[c.n], { prezzo: c.prezzo, ignoto: false, conto: null, nota: `Corretto da ${inEuro(articoli[c.n].prezzo)}: così torna il totale.` });
+      }
+      for (const c of nuovi.sort((a, b) => b.n - a.n)) {
+        articoli.splice(Math.ceil(c.n), 0, { ...c.nuovo, conto: null, nota: 'Recuperato da un’altra lettura: così torna il totale.' });
+      }
+    }
+    // Un solo prezzo non letto: è quello che manca per arrivare al totale. Non vale se gli sconti sono letti male.
+    const ignoti = articoli.filter((a) => a.ignoto);
+    const scontati = articoli.reduce((t, a) => t - Math.min(a.prezzo, 0), 0);
+    const prezzo = ignoti.length === 1 ? manca() + ignoti[0].prezzo : 0;
+    if (manca() !== 0 && prezzo > 0 && !articoli.some((a) => a.conto) && (s.sconti == null || s.sconti === scontati)) {
+      Object.assign(ignoti[0], { prezzo, ignoto: false, nota: 'Prezzo non letto: calcolato dal totale.' });
+      stimato = true;
+    }
+    if (manca() !== 0) {
+      for (const a of articoli) {
+        if (a.conto) a.nota = `La riga della quantità fa ${inEuro(a.conto)}.`;
+        else if (a.ignoto) a.nota = 'Prezzo non letto: questo sembra l’IVA.';
+        else if (a.prezzo < 0 && s.sconti != null && s.sconti !== scontati) a.nota = `Gli sconti letti fanno ${inEuro(scontati)}, lo scontrino dice ${inEuro(s.sconti)}.`;
+      }
+    }
+  }
+  articoli = articoli.map(({ conto, ignoto, ...a }) => a);
+  return { ...s, articoli, ...(stimato && { stimato }) };
+}
 
 // Ogni lettura contiene i pezzi di tutte le foto, una lista per foto: vince quella in cui gli articoli si avvicinano di più al totale.
 export function scegliLettura(letture, oggi) {
@@ -112,10 +185,10 @@ export function scegliLettura(letture, oggi) {
       return x === y ? b.articoli.length - a.articoli.length : x - y;
     });
   const primo = (campo) => esiti.find((s) => s[campo])?.[campo];
-  return {
+  return sistema({
     ...esiti[0],
     negozio: primo('negozio') ?? '',
     data: primo('data') ?? null,
     totale: esiti[0].totale ?? primo('totale') ?? null,
-  };
+  }, esiti.slice(1));
 }
