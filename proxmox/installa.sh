@@ -9,7 +9,7 @@ DATI=/var/lib/scontrini
 # Cambiare la sigla finale se cambiano pacchetti o modelli: l'aggiornamento li reinstalla.
 VERSIONE_OCR=3.8.0-1
 OCR=/opt/scontrini-ocr/$VERSIONE_OCR
-VERSIONE_VOCE=1.2.1-1
+VERSIONE_VOCE=1.2.1-2
 VOCE=/opt/scontrini-voce/$VERSIONE_VOCE
 CERT=/etc/scontrini
 TMP=$(mktemp -d)
@@ -76,7 +76,8 @@ if [ ! -f "$VOCE/pronto" ]; then
   echo "== Whisper (alcuni minuti, circa 500 MB)"
   rm -rf "$VOCE"
   python3 -m venv "$VOCE"
-  "$VOCE/bin/pip" install -q --no-cache-dir --disable-pip-version-check faster-whisper==1.2.1
+  # av fissato: dalla versione 19 manca un'opzione che faster-whisper 1.2.1 usa per aprire l'audio.
+  "$VOCE/bin/pip" install -q --no-cache-dir --disable-pip-version-check faster-whisper==1.2.1 av==16.1.0
   scarica_modello "$VOCE/modello" Systran/faster-whisper-small 536b0662742c02347bc0e980a01041f333bce120 \
     config.json b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828 \
     tokenizer.json fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab \
